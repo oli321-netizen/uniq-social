@@ -172,6 +172,10 @@ export default function Dashboard() {
     audioBitrateRandom: true,
     durationPad: true,
     borderPad: true,
+    frameRateShift: true,
+    noiseSeed: true,
+    gopScatter: true,
+    chromaJitter: true,
   });
 
   const onDrop = useCallback((e: React.DragEvent) => {

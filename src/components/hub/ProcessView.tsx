@@ -28,6 +28,10 @@ export type ProcessorSettings = {
   audioBitrateRandom: boolean;
   durationPad: boolean;
   borderPad: boolean;
+  frameRateShift: boolean;
+  noiseSeed: boolean;
+  gopScatter: boolean;
+  chromaJitter: boolean;
 };
 
 type Profile = "capcut" | "snapchat" | "iphone" | "random";
@@ -291,6 +295,11 @@ export default function ProcessView(props: {
                 <Toggle label="Encoding Profile Random" detail="Randomise H.264 profile & level" on={settings.encodingProfileRandom} onClick={() => patch({ encodingProfileRandom: !settings.encodingProfileRandom })} />
                 <Toggle label="Border Pad" detail="Sub-pixel position shift via edge padding" on={settings.borderPad} onClick={() => patch({ borderPad: !settings.borderPad })} />
                 <Toggle label="Duration Pad" detail="10–80ms padding — unique duration per copy" on={settings.durationPad} onClick={() => patch({ durationPad: !settings.durationPad })} />
+                <Toggle label="Chroma Jitter" detail="Colour subsampling round-trip — alters pixel data" on={settings.chromaJitter} onClick={() => patch({ chromaJitter: !settings.chromaJitter })} />
+                <div className="mt-2 mb-1 text-[11px] font-medium text-[#7c5cff] uppercase tracking-wide">Advanced</div>
+                <Toggle label="Frame Rate Shift" detail="±0.15fps — breaks temporal fingerprint" on={settings.frameRateShift} onClick={() => patch({ frameRateShift: !settings.frameRateShift })} />
+                <Toggle label="Noise Seed" detail="Unique grain pattern per copy" on={settings.noiseSeed} onClick={() => patch({ noiseSeed: !settings.noiseSeed })} />
+                <Toggle label="GOP Scatter" detail="Different keyframe interval per segment" on={settings.gopScatter} onClick={() => patch({ gopScatter: !settings.gopScatter })} />
               </div>
             )}
           </section>

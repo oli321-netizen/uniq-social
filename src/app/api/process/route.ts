@@ -51,7 +51,7 @@ interface ProcessingConfig {
   speedShift: boolean;
   cropOffset: boolean;
   hueShift: boolean;
-  // New anti-detection features
+  // Anti-detection features
   audioPitchShift: boolean;
   audioNoiseFloor: boolean;
   colourChannelShift: boolean;
@@ -59,6 +59,11 @@ interface ProcessingConfig {
   audioBitrateRandom: boolean;
   durationPad: boolean;
   borderPad: boolean;
+  // New anti-detection features v2
+  frameRateShift: boolean;
+  noiseSeed: boolean;
+  gopScatter: boolean;
+  chromaJitter: boolean;
   captions?: CaptionConfig;
 }
 
@@ -414,6 +419,10 @@ export async function POST(req: NextRequest) {
           audioBitrateRandom: true,
           durationPad: true,
           borderPad: true,
+          frameRateShift: true,
+          noiseSeed: true,
+          gopScatter: true,
+          chromaJitter: true,
         };
 
     const jobId = randomUUID();
@@ -435,10 +444,17 @@ export async function POST(req: NextRequest) {
     let origW = 1080,
       origH = 1920;
 
+    let origFps = 30;
     for (const stream of probeData.streams) {
       if (stream.codec_type === "video") {
         origW = parseInt(stream.width);
         origH = parseInt(stream.height);
+        // Parse frame rate — r_frame_rate is e.g. "30/1" or "30000/1001"
+        if (stream.r_frame_rate) {
+          const parts = stream.r_frame_rate.split("/");
+          const fpsVal = parts.length === 2 ? parseInt(parts[0]) / parseInt(parts[1]) : parseFloat(parts[0]);
+          if (fpsVal > 0 && fpsVal < 120) origFps = fpsVal;
+        }
         break;
       }
     }
@@ -488,6 +504,12 @@ export async function POST(req: NextRequest) {
     const audioHighpass = config.audioNoiseFloor ? Math.floor(rand(15, 35)) : 0;
     const audioLowpass = config.audioNoiseFloor ? Math.floor(rand(18000, 19500)) : 0;
 
+    // Anti-detection v2: frame rate micro-shift — ±0.5% fps change breaks temporal hash
+    const fpsShift = config.frameRateShift ? parseFloat(rand(-0.15, 0.15).toFixed(3)) : 0;
+
+    // Anti-detection v2: noise seed — unique random seed per copy so grain pattern is never repeated
+    const noiseSeedVal = config.noiseSeed ? Math.floor(rand(1, 999999)) : 0;
+
     // Random parameters
     const startTrim = parseFloat(rand(config.trimMin, config.trimMax).toFixed(3));
     const zoomPct = parseFloat(rand(config.zoomMin, config.zoomMax).toFixed(2));
@@ -530,7 +552,10 @@ export async function POST(req: NextRequest) {
     // Build filter chain
     let vf = `crop=${cropW}:${cropH}:${cropX}:${cropY},scale=${origW}:${origH}`;
     if (config.mirror) vf += ",hflip";
-    if (config.grain) vf += `,noise=alls=${config.grainIntensity}:allf=t`;
+    if (config.grain) {
+      const seedArg = config.noiseSeed && noiseSeedVal > 0 ? `:seed=${noiseSeedVal}` : "";
+      vf += `,noise=alls=${config.grainIntensity}:allf=t${seedArg}`;
+    }
     if (config.sharpen) vf += `,unsharp=3:3:${config.sharpenAmount}:3:3:0.0`;
     vf += `,eq=brightness=${brightnessDelta}:contrast=${contrastDelta}:saturation=${saturationDelta}:gamma=${gammaShift}`;
     if (hueRotation !== 0) vf += `,hue=h=${hueRotation}`;
@@ -566,10 +591,16 @@ export async function POST(req: NextRequest) {
         // Anti-detection: H.264 profile/level randomisation
         const profileArg = config.encodingProfileRandom ? `-profile:v ${h264Profile} -level ${h264Level} ` : "";
 
+        // Anti-detection v2: per-segment GOP scatter — each segment gets a different keyframe interval
+        const segGop = config.gopScatter ? Math.floor(rand(24, 72)) : gopSize;
+
+        // Anti-detection v2: frame rate micro-shift — alter output fps by ±0.15 (imperceptible, breaks temporal hash)
+        const fpsArg = fpsShift !== 0 ? `-r ${(origFps + fpsShift).toFixed(3)} ` : "";
+
         await execAsync(
           `ffmpeg -y -ss ${actualStart} -i "${inputPath}" -t ${segDur} ` +
-            `-vf "${vf}${speedVf}" ${afArg}-c:v libx264 -preset ultrafast -crf ${crfValue} -g ${gopSize} ` +
-            `${profileArg}-c:a aac -b:a ${audioBitrate}k -pix_fmt yuv420p -threads 2 "${segPath}"`,
+            `-vf "${vf}${speedVf}" ${afArg}-c:v libx264 -preset ultrafast -crf ${crfValue} -g ${segGop} ` +
+            `${profileArg}${fpsArg}-c:a aac -b:a ${audioBitrate}k -pix_fmt yuv420p -threads 2 "${segPath}"`,
           EXEC_OPTIONS
         );
         segFiles[i] = segPath;
@@ -670,8 +701,27 @@ export async function POST(req: NextRequest) {
       borderPath = borderOutput;
     }
 
+    // === Anti-detection v2: Chroma subsampling jitter — round-trip through yuv422p alters colour data ===
+    let chromaPath = borderPath;
+    if (config.chromaJitter) {
+      const chromaOutput = path.join(tmpDir, "output_chroma.mp4");
+      // Convert to yuv422p then back to yuv420p — the chroma subsampling round-trip
+      // subtly alters colour information differently each encode, changing the perceptual hash
+      await execAsync(
+        `ffmpeg -y -i "${borderPath}" -pix_fmt yuv422p -c:v libx264 -preset ultrafast -crf ${crfValue} -c:a copy ` +
+          `-f mp4 "${path.join(tmpDir, "chroma_422.mp4")}"`,
+        EXEC_OPTIONS
+      );
+      await execAsync(
+        `ffmpeg -y -i "${path.join(tmpDir, "chroma_422.mp4")}" -pix_fmt yuv420p -c:v libx264 -preset ultrafast -crf ${crfValue} -c:a copy ` +
+          `-f mp4 -brand isom -movflags +faststart "${chromaOutput}"`,
+        EXEC_OPTIONS
+      );
+      chromaPath = chromaOutput;
+    }
+
     // === Anti-detection: Duration micro-pad — add tiny black+silent padding at start/end ===
-    let padPath = borderPath;
+    let padPath = chromaPath;
     if (config.durationPad) {
       const padOutput = path.join(tmpDir, "output_pad.mp4");
       // Add 10-80ms of black+silence at start and/or end — changes total duration fingerprint
