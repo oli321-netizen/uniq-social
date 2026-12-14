@@ -7,6 +7,7 @@ import { signOut, useSession } from "next-auth/react";
 import { Loader2, LogOut, Menu, Moon, PanelLeft, Settings, Sun, X } from "lucide-react";
 import NotificationsMenu from "@/components/hub/NotificationsMenu";
 import SectionNav from "@/components/hub/SectionNav";
+import { InviteMembersButton } from "@/components/hub/InviteMembers";
 import UpgradeNotice from "@/components/hub/UpgradeNotice";
 import InstallButton from "@/components/InstallButton";
 import { useTheme } from "@/components/ThemeProvider";
@@ -132,6 +133,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {narrow ? <span className="sr-only">uniq</span> : <span>uniq</span>}
       </Link>
       <SectionNav collapsed={narrow} />
+      {!narrow && (
+        <div onClick={(event) => event.stopPropagation()}>
+          <InviteMembersButton label="Invite members" className="mx-3 mb-1 text-left text-[12px] text-[#9a9eb2] hover:text-white" />
+        </div>
+      )}
       <button
         type="button"
         onClick={toggleCollapsed}
@@ -158,7 +164,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               <Menu className="h-4 w-4" />
             </button>
             <p className="truncate text-[13px] font-medium">
-              {pathname === "/dashboard" ? <>Process <span className="font-normal text-[#8a8ea3]">/ New batch</span></> : <span className="capitalize">{pathname?.split("/").filter(Boolean).slice(-1)[0]?.replace(/-/g, " ") || "uniq"}</span>}
+              {pathname === "/dashboard" ? "Process" : <span className="capitalize">{pathname?.split("/").filter(Boolean).slice(-1)[0]?.replace(/-/g, " ") || "uniq"}</span>}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -166,6 +172,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#1e2130] px-2.5 py-1 text-[12px] text-[#e6e7ee]">
               {credits === null ? "…" : `${credits.toLocaleString()} credits`}
             </span>
+            <InviteMembersButton label="Invite" className="text-[12px] text-[#c9bcff]" />
             <button
               type="button"
               onClick={() => {
@@ -196,7 +203,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       {mobileNav && (
         <div className="fixed inset-0 z-50 md:hidden">
           <button type="button" aria-label="Close menu" className="absolute inset-0 bg-black/60" onClick={() => setMobileNav(false)} />
-          <aside className="relative flex h-full w-[220px] flex-col border-r border-white/10 bg-[#0c0d16]" onClick={() => setMobileNav(false)}>
+          <aside className="relative flex h-full w-[220px] flex-col border-r border-[#1e2130] bg-[#0a0b14]" onClick={() => setMobileNav(false)}>
             {sidebar(false)}
           </aside>
         </div>
