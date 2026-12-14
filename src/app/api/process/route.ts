@@ -10,6 +10,7 @@ import { authOptions } from "@/lib/auth";
 import { deductCredits, refundCredits, type CreditSource } from "@/lib/users";
 import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/prisma";
+import { planPunchZooms, punchZoomFilter } from "@/lib/keyframe-zoom";
 
 const execAsync = promisify(exec);
 
@@ -65,6 +66,7 @@ interface ProcessingConfig {
   gopScatter: boolean;
   chromaJitter: boolean;
   pictureFlash?: boolean;
+  keyframeZoom?: boolean;
   captions?: CaptionConfig;
 }
 
@@ -265,6 +267,37 @@ async function insertPictureFrame(videoPath: string, imagePath: string, outputPa
     EXEC_OPTIONS
   );
   return frame;
+}
+
+async function applyPunchZooms(videoPath: string, outputPath: string, crf: number) {
+  const { stdout } = await execAsync(
+    `ffprobe -v quiet -print_format json -show_format -show_streams "${videoPath}"`,
+    EXEC_OPTIONS
+  );
+  const data = JSON.parse(stdout) as {
+    format?: { duration?: string };
+    streams?: { codec_type?: string; width?: number; height?: number }[];
+  };
+  const video = (data.streams || []).find((stream) => stream.codec_type === "video");
+  const audio = (data.streams || []).some((stream) => stream.codec_type === "audio");
+  const width = video?.width || 0;
+  const height = video?.height || 0;
+  const duration = Number(data.format?.duration || 0);
+  if (width < 2 || height < 2 || !(duration > 0)) throw new Error("Could not read the rendered video.");
+  const zooms = planPunchZooms(duration);
+  if (zooms.length === 0) return false;
+  const graphPath = `${outputPath}.txt`;
+  await writeFile(graphPath, `[0:v]${punchZoomFilter(width, height, zooms)}[v]`);
+  const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
+  await execAsync(
+    `ffmpeg -y -i "${videoPath}" -filter_complex_script "${graphPath}" -map "[v]" ${audioMap} ` +
+      `-c:v libx264 -preset ultrafast -tune zerolatency -crf ${crf} -pix_fmt yuv420p -movflags +faststart "${outputPath}"`,
+    EXEC_OPTIONS
+  );
+  console.info(
+    `[process] punch zoom ${zooms.map((zoom) => `${zoom.start.toFixed(2)}s x${zoom.peak.toFixed(3)}`).join(", ")}`
+  );
+  return true;
 }
 
 // Generate ASS subtitle file from word-level timestamps
@@ -856,6 +889,12 @@ export async function POST(req: NextRequest) {
       const frame = await insertPictureFrame(finalOutputPath, picturePath, flashed, crfValue);
       finalOutputPath = flashed;
       console.info(`[process] picture flash frame ${frame}`);
+    }
+
+    if (config.keyframeZoom) {
+      const zoomed = path.join(tmpDir, "output_zoom.mp4");
+      const applied = await applyPunchZooms(finalOutputPath, zoomed, crfValue);
+      if (applied) finalOutputPath = zoomed;
     }
 
     // Read output and return
