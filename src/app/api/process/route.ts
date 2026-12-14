@@ -863,7 +863,7 @@ export async function POST(req: NextRequest) {
       // Convert to yuv422p then back to yuv420p — the chroma subsampling round-trip
       // subtly alters colour information differently each encode, changing the perceptual hash
       await execAsync(
-        `ffmpeg -y -i "${borderPath}" -pix_fmt yuv422p -c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -c:a copy ` +
+        `ffmpeg -y -i "${borderPath}" -pix_fmt yuv422p -c:v libx264 -profile:v high422 -preset ultrafast -crf ${crfValue} -c:a copy ` +
           `-f mp4 "${path.join(tmpDir, "chroma_422.mp4")}"`,
         EXEC_OPTIONS
       );
