@@ -32,6 +32,10 @@ export type ProcessorSettings = {
   noiseSeed: boolean;
   gopScatter: boolean;
   chromaJitter: boolean;
+  resolutionShift: boolean;
+  colourGrade: boolean;
+  spatialShift: boolean;
+  firstFrameHammer: boolean;
 };
 
 type Profile = "capcut" | "snapchat" | "iphone" | "random";
@@ -338,6 +342,10 @@ export default function ProcessView(props: {
           <Toggle label="Frame rate shift" on={settings.frameRateShift} onClick={() => patch({ frameRateShift: !settings.frameRateShift })} />
           <Toggle label="Noise seed" on={settings.noiseSeed} onClick={() => patch({ noiseSeed: !settings.noiseSeed })} />
           <Toggle label="GOP scatter" on={settings.gopScatter} onClick={() => patch({ gopScatter: !settings.gopScatter })} />
+          <Toggle label="Resolution shift" detail="Micro-resize breaks perceptual hash" on={settings.resolutionShift} onClick={() => patch({ resolutionShift: !settings.resolutionShift })} />
+          <Toggle label="Colour grading" detail="Curves-style shadow/highlight shift" on={settings.colourGrade} onClick={() => patch({ colourGrade: !settings.colourGrade })} />
+          <Toggle label="Spatial shift" detail="Displaces pixel positions" on={settings.spatialShift} onClick={() => patch({ spatialShift: !settings.spatialShift })} />
+          <Toggle label="First frame hammer" detail="Heavy transform on thumbnail frame" on={settings.firstFrameHammer} onClick={() => patch({ firstFrameHammer: !settings.firstFrameHammer })} />
 
           <p className="mt-3 py-1 text-[12px] text-[#8a8ea3]">Captions</p>
           <button

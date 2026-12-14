@@ -65,6 +65,11 @@ interface ProcessingConfig {
   noiseSeed: boolean;
   gopScatter: boolean;
   chromaJitter: boolean;
+  // Anti-detection v3: aggressive perceptual hash breakers
+  resolutionShift: boolean;
+  colourGrade: boolean;
+  spatialShift: boolean;
+  firstFrameHammer: boolean;
   pictureFlash?: boolean;
   keyframeZoom?: boolean;
   captions?: CaptionConfig;
@@ -517,6 +522,10 @@ export async function POST(req: NextRequest) {
           noiseSeed: true,
           gopScatter: true,
           chromaJitter: true,
+          resolutionShift: true,
+          colourGrade: true,
+          spatialShift: true,
+          firstFrameHammer: true,
         };
 
     const jobId = randomUUID();
@@ -620,6 +629,24 @@ export async function POST(req: NextRequest) {
     // Anti-detection v2: noise seed — unique random seed per copy so grain pattern is never repeated
     const noiseSeedVal = config.noiseSeed ? Math.floor(rand(1, 999999)) : 0;
 
+    // Anti-detection v3: resolution micro-shift — change dimensions by ±2-6px then scale back
+    // Forces full pixel re-interpolation, completely changes perceptual hash
+    const resShiftX = config.resolutionShift ? Math.floor(rand(2, 6)) * (Math.random() > 0.5 ? 1 : -1) : 0;
+    const resShiftY = config.resolutionShift ? Math.floor(rand(2, 6)) * (Math.random() > 0.5 ? 1 : -1) : 0;
+
+    // Anti-detection v3: colour grading — curves-style adjustment (shadows warmer, highlights cooler)
+    // Much more effective than flat hue shift at changing perceptual hash
+    const gradeR = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
+    const gradeG = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
+    const gradeB = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
+    const gradeShadow = config.colourGrade ? parseFloat(rand(0.95, 1.05).toFixed(4)) : 1;
+    const gradeHighlight = config.colourGrade ? parseFloat(rand(0.95, 1.05).toFixed(4)) : 1;
+
+    // Anti-detection v3: spatial displacement — shift entire frame by random pixels then crop back
+    // Different from cropOffset — this shifts the actual pixel data, not the crop window
+    const spatialDx = config.spatialShift ? Math.floor(rand(2, 8)) * (Math.random() > 0.5 ? 1 : -1) : 0;
+    const spatialDy = config.spatialShift ? Math.floor(rand(2, 8)) * (Math.random() > 0.5 ? 1 : -1) : 0;
+
     // Random parameters
     const startTrim = parseFloat(rand(config.trimMin, config.trimMax).toFixed(3));
     const zoomPct = parseFloat(rand(config.zoomMin, config.zoomMax).toFixed(2));
@@ -671,6 +698,23 @@ export async function POST(req: NextRequest) {
     if (hueRotation !== 0) vf += `,hue=h=${hueRotation}`;
     // Anti-detection: independent RGB channel shifts — changes colour fingerprint without visible effect
     if (config.colourChannelShift) vf += `,colorchannelmixer=rr=${ccmRR}:gg=${ccmGG}:bb=${ccmBB}`;
+    // Anti-detection v3: colour grading — curves-style shadow/highlight split-tone
+    // Adjusts shadows and highlights independently, much more effective than flat hue at breaking pHash
+    if (config.colourGrade) {
+      vf += `,curves=r='0/0 0.25/${(0.25 + gradeR * gradeShadow).toFixed(4)} 0.75/${(0.75 + gradeR * gradeHighlight).toFixed(4)} 1/1'` +
+            `:g='0/0 0.25/${(0.25 + gradeG * gradeShadow).toFixed(4)} 0.75/${(0.75 + gradeG * gradeHighlight).toFixed(4)} 1/1'` +
+            `:b='0/0 0.25/${(0.25 + gradeB * gradeShadow).toFixed(4)} 0.75/${(0.75 + gradeB * gradeHighlight).toFixed(4)} 1/1'`;
+    }
+    // Anti-detection v3: resolution micro-shift — scale to slightly different res then back
+    // Forces full bilinear interpolation of every pixel, completely alters DCT coefficients
+    if (config.resolutionShift) {
+      const tmpW = origW + resShiftX;
+      const tmpH = origH + resShiftY;
+      // Ensure even dimensions
+      const evenTmpW = tmpW - (tmpW % 2);
+      const evenTmpH = tmpH - (tmpH % 2);
+      vf += `,scale=${evenTmpW}:${evenTmpH}:flags=lanczos,scale=${origW}:${origH}:flags=lanczos`;
+    }
 
     // === SPEED OPTIMISATION 1: Process segments in PARALLEL (3 at a time) ===
     const segFiles: string[] = new Array(segments.length);
@@ -830,8 +874,55 @@ export async function POST(req: NextRequest) {
       chromaPath = chromaOutput;
     }
 
+    // === Anti-detection v3: Spatial displacement — shift frame pixels then crop back ===
+    let spatialPath = chromaPath;
+    if (config.spatialShift && (spatialDx !== 0 || spatialDy !== 0)) {
+      const spatialOutput = path.join(tmpDir, "output_spatial.mp4");
+      // Pad the frame with edge pixels in the shift direction, then crop back to original size
+      // This displaces every pixel by a few positions — different from crop offset which moves the viewport
+      const absDx = Math.abs(spatialDx);
+      const absDy = Math.abs(spatialDy);
+      const padL = spatialDx > 0 ? spatialDx : 0;
+      const padR = spatialDx < 0 ? absDx : 0;
+      const padT = spatialDy > 0 ? spatialDy : 0;
+      const padB = spatialDy < 0 ? absDy : 0;
+      const paddedW = origW + absDx;
+      const paddedH = origH + absDy;
+      // Ensure even dimensions for padding
+      const evenPaddedW = paddedW + (paddedW % 2);
+      const evenPaddedH = paddedH + (paddedH % 2);
+      await execAsync(
+        `ffmpeg -y -i "${chromaPath}" -vf "pad=${evenPaddedW}:${evenPaddedH}:${padL}:${padT}:black,crop=${origW}:${origH}:${padR}:${padB}" ` +
+          `-c:v libx264 -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-f mp4 -brand isom -movflags +faststart "${spatialOutput}"`,
+        EXEC_OPTIONS
+      );
+      spatialPath = spatialOutput;
+    }
+
+    // === Anti-detection v3: First-frame hammer — heavy transform on first 0.1s to break thumbnail hash ===
+    let hammerPath = spatialPath;
+    if (config.firstFrameHammer) {
+      const hammerOutput = path.join(tmpDir, "output_hammer.mp4");
+      // Apply a stronger brightness/contrast/saturation shift to just the first few frames
+      // This breaks thumbnail hashing which typically samples the first frame
+      const hammerBright = parseFloat(rand(-0.06, 0.06).toFixed(4));
+      const hammerContrast = parseFloat(rand(0.94, 1.06).toFixed(4));
+      const hammerSat = parseFloat(rand(0.92, 1.08).toFixed(4));
+      const hammerHue = Math.floor(rand(-8, 8));
+      // Apply heavy transform to first 0.12s, normal for the rest using enable expression
+      await execAsync(
+        `ffmpeg -y -i "${spatialPath}" ` +
+          `-vf "eq=brightness='if(lt(t,0.12),${hammerBright},0)':contrast='if(lt(t,0.12),${hammerContrast},1)':saturation='if(lt(t,0.12),${hammerSat},1)',hue=h='if(lt(t,0.12),${hammerHue},0)'" ` +
+          `-c:v libx264 -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-f mp4 -brand isom -movflags +faststart "${hammerOutput}"`,
+        EXEC_OPTIONS
+      );
+      hammerPath = hammerOutput;
+    }
+
     // === Anti-detection: Duration micro-pad — add tiny black+silent padding at start/end ===
-    let padPath = chromaPath;
+    let padPath = hammerPath;
     if (config.durationPad) {
       const padOutput = path.join(tmpDir, "output_pad.mp4");
       // Add 10-80ms of black+silence at start and/or end — changes total duration fingerprint

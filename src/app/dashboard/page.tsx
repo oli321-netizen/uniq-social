@@ -178,6 +178,10 @@ export default function Dashboard() {
     noiseSeed: true,
     gopScatter: true,
     chromaJitter: true,
+    resolutionShift: true,
+    colourGrade: true,
+    spatialShift: true,
+    firstFrameHammer: true,
   });
 
   const onDrop = useCallback((e: React.DragEvent) => {
