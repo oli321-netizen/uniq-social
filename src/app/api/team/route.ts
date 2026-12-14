@@ -59,6 +59,8 @@ export async function POST(req: NextRequest) {
     return createTeam(userId, body);
   } else if (action === "invite") {
     return inviteMember(userId, body);
+  } else if (action === "resend") {
+    return resendInvite(userId, body);
   } else if (action === "accept") {
     return acceptInvite(userId, body);
   } else if (action === "decline") {
@@ -172,6 +174,24 @@ async function inviteMember(userId: string, body: { email?: string; credits?: nu
   } catch {}
 
   return NextResponse.json({ success: true });
+}
+
+async function resendInvite(userId: string, body: { inviteId?: string }) {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user?.teamId || user.teamRole !== "owner") {
+    return NextResponse.json({ error: "Only team owners can resend invites" }, { status: 403 });
+  }
+  const invite = await prisma.teamInvite.findFirst({
+    where: { id: body.inviteId, teamId: user.teamId, status: "pending" },
+  });
+  if (!invite) return NextResponse.json({ error: "Invite not found" }, { status: 404 });
+  const team = await prisma.team.findUnique({ where: { id: user.teamId } });
+  try {
+    await sendTeamInviteEmail(invite.email, team?.name || "Team", user.email, invite.id);
+  } catch {
+    /* the invite stays pending even if mail is unavailable */
+  }
+  return NextResponse.json({ success: true, id: invite.id });
 }
 
 async function acceptInvite(userId: string, body: { inviteId?: string }) {

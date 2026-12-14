@@ -12,7 +12,6 @@ import {
   ShoppingCart,
   Mail,
   Crown,
-  ArrowRight,
   BarChart3,
   Gift,
   History,
@@ -543,69 +542,29 @@ export default function Dashboard() {
       )}
 
 
-      {/* Upgrade banner for free users — hidden for team members */}
       {plan === "free" && !isTeamMember && (
-        <div className="mx-auto max-w-6xl px-3 sm:px-6 pt-4 sm:pt-6">
-          <div className="rounded-2xl border border-purple-500/20 bg-gradient-to-r from-purple-500/[0.08] to-purple-600/[0.04] p-4 sm:p-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3 sm:gap-4">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/10 border border-purple-500/20 shrink-0">
-                  <Crown className="h-5 w-5 text-purple-400" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-white">Upgrade your plan</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Get monthly credits from £24/mo
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => setShowTopUp(true)}
-                  className="flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-medium bg-white/5 hover:bg-white/10 text-white border border-white/10 transition-all text-center"
-                >
-                  Top Up
-                </button>
-                <button
-                  onClick={() => setShowPlans(true)}
-                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium bg-purple-600 hover:bg-purple-700 text-white transition-all hover:shadow-lg hover:shadow-purple-500/20"
-                >
-                  View Plans
-                  <ArrowRight className="h-3 w-3" />
-                </button>
-              </div>
-            </div>
-          </div>
+        <div className="mx-auto flex max-w-xl items-center justify-between px-3 pt-3 text-[12px] text-[#8a8ea3] sm:px-4">
+          <span>Free plan</span>
+          <button type="button" onClick={() => setShowPlans(true)} className="text-[#c9bcff]">View plans</button>
         </div>
       )}
-      {/* Tab bar */}
-      <div className="mx-auto max-w-6xl px-3 sm:px-6 pt-4 sm:pt-6">
-        <div className="flex gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/5 w-full sm:w-fit overflow-x-auto">
-          {([
-            { key: "process", label: "Process", icon: "Zap" },
-            { key: "history", label: "History", icon: "History" },
-            { key: "duplicates", label: "Duplicates", icon: "Search" },
-            { key: "stats", label: "Stats", icon: "BarChart3" },
-            { key: "refer", label: "Refer & Earn", icon: "Gift" },
-          ] as const).map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${
-                activeTab === tab.key
-                  ? "bg-purple-600 text-white shadow-lg shadow-purple-500/20"
-                  : "text-slate-500 hover:text-white hover:bg-white/5"
-              }`}
-            >
-              {tab.key === "process" && <Zap className="h-3.5 w-3.5" />}
-              {tab.key === "history" && <History className="h-3.5 w-3.5" />}
-              {tab.key === "duplicates" && <Search className="h-3.5 w-3.5" />}
-              {tab.key === "stats" && <BarChart3 className="h-3.5 w-3.5" />}
-              {tab.key === "refer" && <Gift className="h-3.5 w-3.5" />}
-              {tab.label}
-            </button>
-          ))}
-        </div>
+      <div className="mx-auto flex max-w-xl gap-4 overflow-x-auto px-3 pt-3 text-[12px] sm:px-4">
+        {([
+          ["process", "Process"],
+          ["history", "History"],
+          ["duplicates", "Duplicates"],
+          ["stats", "Stats"],
+          ["refer", "Refer"],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setActiveTab(key)}
+            className={`shrink-0 border-b pb-1 ${activeTab === key ? "border-[#7c5cff] text-white" : "border-transparent text-[#8a8ea3]"}`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
       {activeTab === "process" && (
