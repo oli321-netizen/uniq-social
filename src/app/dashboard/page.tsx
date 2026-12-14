@@ -132,6 +132,8 @@ export default function Dashboard() {
   const [selectedRows, setSelectedRows] = useState<string[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showProcessMore, setShowProcessMore] = useState(false);
+  const [pictureFlash, setPictureFlash] = useState(false);
+  const [pictureFile, setPictureFile] = useState<File | null>(null);
 
   // Captions state
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
@@ -337,6 +339,9 @@ export default function Dashboard() {
   };
 
   const processVideo = async (vid: VideoFile, copyIndex: number, retries = 2): Promise<{ url: string; filename: string }> => {
+    if (pictureFlash && !pictureFile) {
+      throw new Error("Add a jpg, png, or webp for picture flash.");
+    }
     const formData = new FormData();
     formData.append("video", vid.file);
     formData.append(
@@ -355,8 +360,10 @@ export default function Dashboard() {
             allCaps: captionAllCaps,
           },
         } : {}),
+        pictureFlash,
       })
     );
+    if (pictureFlash && pictureFile) formData.append("picture", pictureFile);
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
@@ -613,6 +620,10 @@ export default function Dashboard() {
           showCaptionSettings={showCaptionSettings}
           setShowCaptionSettings={setShowCaptionSettings}
           hasVideos={videos.length > 0}
+          pictureFlash={pictureFlash}
+          setPictureFlash={setPictureFlash}
+          pictureName={pictureFile?.name || ""}
+          onPicture={setPictureFile}
         />
       )}
 

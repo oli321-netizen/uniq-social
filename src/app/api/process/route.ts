@@ -64,6 +64,7 @@ interface ProcessingConfig {
   noiseSeed: boolean;
   gopScatter: boolean;
   chromaJitter: boolean;
+  pictureFlash?: boolean;
   captions?: CaptionConfig;
 }
 
@@ -209,6 +210,42 @@ function getMetadataArgs(profile: MetadataProfile | MetadataProfile[]): { args: 
   ];
 
   return { args, brand: meta.brand };
+}
+
+
+async function insertPictureFrame(videoPath: string, imagePath: string, outputPath: string, crf: number) {
+  const { stdout } = await execAsync(
+    `ffprobe -v quiet -print_format json -show_format -show_streams "${videoPath}"`,
+    EXEC_OPTIONS
+  );
+  const data = JSON.parse(stdout) as {
+    format?: { duration?: string };
+    streams?: { codec_type?: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string; r_frame_rate?: string; nb_frames?: string }[];
+  };
+  const video = (data.streams || []).find((stream) => stream.codec_type === "video");
+  const audio = (data.streams || []).some((stream) => stream.codec_type === "audio");
+  if (!video?.width || !video.height) throw new Error("Could not read the rendered video.");
+  const duration = Number(data.format?.duration || 0);
+  const rawRate = video.avg_frame_rate || video.r_frame_rate || "30/1";
+  const [num, den] = rawRate.split("/");
+  const parsed = den ? Number(num) / Number(den) : Number(num);
+  const fps = parsed > 1 && parsed < 240 ? parsed : 30;
+  const counted = Number(video.nb_frames || 0);
+  const total = counted > 1 ? counted : Math.max(2, Math.round(duration * fps));
+  const last = total - 1;
+  const lo = Math.min(last, Math.max(0, Math.ceil(last * 0.15)));
+  const hi = Math.max(lo, Math.min(last, Math.floor(last * 0.85)));
+  const frame = lo + Math.floor(Math.random() * (hi - lo + 1));
+  const pix = video.pix_fmt && /^[a-z0-9]+$/i.test(video.pix_fmt) ? video.pix_fmt : "yuv420p";
+  const rate = Number(fps.toFixed(3));
+  const graph = `[0:v]select='lt(n,${frame})',setpts=PTS-STARTPTS[pre];[0:v]select='gt(n,${frame})',setpts=PTS-STARTPTS[post];[1:v]scale=${video.width}:${video.height}:force_original_aspect_ratio=decrease,pad=${video.width}:${video.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=${pix},fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one];[pre][one][post]concat=n=3:v=1:a=0[v]`;
+  const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
+  await execAsync(
+    `ffmpeg -y -i "${videoPath}" -i "${imagePath}" -filter_complex "${graph}" -map "[v]" ${audioMap} ` +
+      `-c:v libx264 -preset ultrafast -tune zerolatency -crf ${crf} -pix_fmt ${pix} -movflags +faststart "${outputPath}"`,
+    EXEC_OPTIONS
+  );
+  return frame;
 }
 
 // Generate ASS subtitle file from word-level timestamps
@@ -438,6 +475,22 @@ export async function POST(req: NextRequest) {
     const inputPath = path.join(tmpDir, `input${path.extname(file.name)}`);
     const buffer = Buffer.from(await file.arrayBuffer());
     await writeFile(inputPath, buffer);
+
+    let picturePath = "";
+    if (config.pictureFlash) {
+      const picture = formData.get("picture");
+      if (!(picture instanceof File) || picture.size <= 0) {
+        throw new Error("Add a jpg, png, or webp for picture flash.");
+      }
+      if (picture.size > 10 * 1024 * 1024) throw new Error("Picture must be 10 MB or smaller.");
+      const mime = (picture.type || "").toLowerCase();
+      const mimeOk = mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
+      const nameOk = /\.(jpe?g|png|webp)$/i.test(picture.name || "");
+      if (!mimeOk || !nameOk) throw new Error("Picture must be a jpg, png, or webp.");
+      const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
+      picturePath = path.join(tmpDir, `flash${ext}`);
+      await writeFile(picturePath, Buffer.from(await picture.arrayBuffer()));
+    }
 
     // Get video info
     const { stdout: probeOut } = await execAsync(
@@ -777,6 +830,13 @@ export async function POST(req: NextRequest) {
         EXEC_OPTIONS
       );
       finalOutputPath = thumbPath;
+    }
+
+    if (picturePath) {
+      const flashed = path.join(tmpDir, "output_flash.mp4");
+      const frame = await insertPictureFrame(finalOutputPath, picturePath, flashed, crfValue);
+      finalOutputPath = flashed;
+      console.info(`[process] picture flash frame ${frame}`);
     }
 
     // Read output and return
