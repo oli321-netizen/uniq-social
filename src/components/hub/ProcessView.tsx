@@ -111,6 +111,7 @@ export default function ProcessView(props: {
   pendingCount: number;
   doneCount: number;
   credits: number;
+  unlimited: boolean;
   selectedRows: string[];
   setSelectedRows: (next: string[] | ((rows: string[]) => string[])) => void;
   onPreview: (video: VideoRow, index: number) => void;
@@ -213,7 +214,7 @@ export default function ProcessView(props: {
   }
 
   const cost = props.pendingCount * props.copies;
-  const canRun = props.pendingCount > 0 && !props.isProcessing && props.credits >= cost;
+  const canRun = props.pendingCount > 0 && !props.isProcessing && (props.unlimited || props.credits >= cost);
 
   function statusLabel(status: VideoRow["status"]) {
     if (status === "processing") return "Processing";
@@ -397,7 +398,7 @@ export default function ProcessView(props: {
         {props.isProcessing ? "Processing" : "Generate"}
       </button>
       <p className="text-center text-[12px] text-[#8a8ea3]">Cost {cost} credit{cost === 1 ? "" : "s"}</p>
-      {props.pendingCount > 0 && !props.isProcessing && props.credits < cost && (
+      {props.pendingCount > 0 && !props.isProcessing && !props.unlimited && props.credits < cost && (
         <p className="text-center text-[12px] text-red-300">
           Need {cost} credits, you have {props.credits}.{" "}
           <button type="button" className="underline" onClick={props.onNeedCredits}>View plans</button>

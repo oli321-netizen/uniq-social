@@ -6,7 +6,7 @@ import JSZip from "jszip";
 import { Loader2, Upload } from "lucide-react";
 import { CREDITS_PER_VIDEO } from "@/lib/ai-editor/cost";
 
-type Access = { allowed: boolean; plan: string; label: string; credits: number; teamCredits: number };
+type Access = { allowed: boolean; plan: string; label: string; credits: number; teamCredits: number; unlimited: boolean };
 
 type VariantView = {
   index: number;
@@ -63,13 +63,13 @@ export default function AiEditor() {
   const [zipping, setZipping] = useState(false);
 
   const cost = files.length * variants * CREDITS_PER_VIDEO;
-  const affordable = !access || access.credits >= cost || access.teamCredits >= cost;
+  const affordable = !access || access.unlimited || access.credits >= cost || access.teamCredits >= cost;
 
   useEffect(() => {
     fetch("/api/ai-editor/access")
       .then((res) => res.json())
-      .then((data) => setAccess(data.access || { allowed: false, plan: "free", label: "Free", credits: 0, teamCredits: 0 }))
-      .catch(() => setAccess({ allowed: false, plan: "free", label: "Free", credits: 0, teamCredits: 0 }));
+      .then((data) => setAccess(data.access || { allowed: false, plan: "free", label: "Free", credits: 0, teamCredits: 0, unlimited: false }))
+      .catch(() => setAccess({ allowed: false, plan: "free", label: "Free", credits: 0, teamCredits: 0, unlimited: false }));
   }, []);
 
   useEffect(() => {

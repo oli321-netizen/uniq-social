@@ -6,6 +6,7 @@ export type EditorAccess = {
   label: string;
   credits: number;
   teamCredits: number;
+  unlimited: boolean;
 };
 
 export async function editorAccess(userId: string): Promise<EditorAccess> {
@@ -16,9 +17,10 @@ export async function editorAccess(userId: string): Promise<EditorAccess> {
     label: access.label,
     credits: access.credits,
     teamCredits: access.teamCredits,
+    unlimited: access.unlimited,
   };
 }
 
-export function canPay(credits: number, teamCredits: number, cost: number) {
-  return credits >= cost || teamCredits >= cost;
+export function canPay(credits: number, teamCredits: number, cost: number, unlimited = false) {
+  return unlimited || credits >= cost || teamCredits >= cost;
 }

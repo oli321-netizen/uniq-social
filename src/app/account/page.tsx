@@ -38,6 +38,7 @@ import {
   Send,
 } from "lucide-react";
 import { useTheme } from "@/components/ThemeProvider";
+import { creditBalanceLabel } from "@/lib/credit-label";
 import { useToast } from "@/components/Toast";
 
 const TOP_UP_PACKS = [
@@ -132,6 +133,7 @@ export default function AccountPage() {
   const { theme, toggleTheme } = useTheme();
   const { addToast } = useToast();
   const [credits, setCredits] = useState(0);
+  const [unlimited, setUnlimited] = useState(false);
   const [plan, setPlan] = useState<PlanName>("free");
   const [showTopUp, setShowTopUp] = useState(false);
 
@@ -188,6 +190,7 @@ export default function AccountPage() {
         .then((r) => r.json())
         .then((d) => {
           setCredits(d.credits ?? 0);
+          setUnlimited(d.unlimited === true);
           if (d.plan) setPlan(d.plan);
           if (d.teamRole === "member") setIsTeamMember(true);
         })
@@ -341,7 +344,7 @@ export default function AccountPage() {
               <div>
                 <p className="text-xs text-slate-500">Available credits</p>
                 <p className="text-sm font-semibold text-white">
-                  {credits.toLocaleString()} credits
+                  {creditBalanceLabel(credits, unlimited)}
                 </p>
               </div>
             </div>
@@ -728,7 +731,7 @@ export default function AccountPage() {
                           setTeamCreditsToAdd("");
                           loadTeamData();
                           // Refresh personal credits
-                          fetch("/api/credits").then((r) => r.json()).then((d) => { setCredits(d.credits ?? 0); }).catch(() => {});
+                          fetch("/api/credits").then((r) => r.json()).then((d) => { setCredits(d.credits ?? 0); setUnlimited(d.unlimited === true); }).catch(() => {});
                         } else addToast(data.error || "Failed", "error");
                       }}
                       className="px-3 py-1.5 text-xs font-medium rounded-lg bg-purple-600 hover:bg-purple-500 text-white transition-colors"
@@ -848,7 +851,7 @@ export default function AccountPage() {
                       if (res.ok) {
                         addToast("Team disbanded. Credits returned.", "info");
                         loadTeamData();
-                        fetch("/api/credits").then((r) => r.json()).then((d) => { setCredits(d.credits ?? 0); }).catch(() => {});
+                        fetch("/api/credits").then((r) => r.json()).then((d) => { setCredits(d.credits ?? 0); setUnlimited(d.unlimited === true); }).catch(() => {});
                       } else { const d = await res.json(); addToast(d.error || "Failed", "error"); }
                     }}
                     className="text-xs text-red-400 hover:text-red-300 transition-colors"

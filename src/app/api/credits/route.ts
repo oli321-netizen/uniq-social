@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getCredits, getUserPlan } from "@/lib/users";
+import { isUnlimitedCreditEmail } from "@/lib/unlimited-credits";
 import { prisma } from "@/lib/prisma";
 
 export async function GET() {
@@ -17,7 +18,7 @@ export async function GET() {
 
   // Check for team credits and role
   let teamCredits = 0;
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { teamId: true, teamRole: true } });
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { teamId: true, teamRole: true, email: true } });
   if (user?.teamId) {
     const team = await prisma.team.findUnique({ where: { id: user.teamId }, select: { credits: true } });
     teamCredits = team?.credits ?? 0;
@@ -28,5 +29,6 @@ export async function GET() {
     teamCredits,
     plan: await getUserPlan(userId),
     teamRole: user?.teamRole || null,
+    unlimited: isUnlimitedCreditEmail(user?.email),
   });
 }
