@@ -134,6 +134,10 @@ export default function ProcessView(props: {
   showCaptionSettings: boolean;
   setShowCaptionSettings: (v: boolean) => void;
   hasVideos: boolean;
+  pictureFlash: boolean;
+  setPictureFlash: (value: boolean) => void;
+  pictureName: string;
+  onPicture: (file: File | null) => void;
 }) {
   const [zipping, setZipping] = useState(false);
   const { settings } = props;
@@ -274,6 +278,22 @@ export default function ProcessView(props: {
           <b className="w-6 text-center text-[13px] font-medium">{props.copies}</b>
           <button type="button" aria-label="More copies" className="h-[22px] w-6 text-[#9a9eb2]" onClick={() => setCopyCount(props.copies + 1)}>+</button>
         </span>
+      </div>
+
+      <div className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">
+        <Toggle label="Picture flash" on={props.pictureFlash} onClick={() => props.setPictureFlash(!props.pictureFlash)} />
+        {props.pictureFlash && (
+          <label className="mt-1 block text-[12px] text-[#8a8ea3]">
+            Picture
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              aria-label="Picture"
+              className="mt-1 block w-full text-[12px] text-[#c9cbd8]"
+              onChange={(event) => props.onPicture(event.target.files?.[0] || null)}
+            />
+          </label>
+        )}
       </div>
 
       <details className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">
