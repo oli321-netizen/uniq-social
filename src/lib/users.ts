@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
 import { prisma } from "./prisma";
+import { isUnlimitedCreditEmail } from "./unlimited-credits";
 
 export type PlanName = "free" | "starter" | "growth" | "pro" | "business" | "agency";
 
@@ -87,11 +88,12 @@ export async function verifyPassword(user: { password: string }, password: strin
   return bcrypt.compare(password, user.password);
 }
 
-export type CreditSource = "user" | "team";
+export type CreditSource = "user" | "team" | "unlimited";
 
 export async function deductCredits(userId: string, amount: number): Promise<CreditSource | null> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return null;
+  if (isUnlimitedCreditEmail(user.email)) return "unlimited";
 
   // Try user's own credits first
   if (user.credits >= amount) {
@@ -130,13 +132,15 @@ export async function getUserPlan(userId: string): Promise<PlanName> {
 /** Atomic spend of the same user/team balance as deductCredits. */
 export async function spendCredits(userId: string, amount: number): Promise<CreditSource | null> {
   if (amount <= 0) return "user";
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, teamId: true } });
+  if (!user) return null;
+  if (isUnlimitedCreditEmail(user.email)) return "unlimited";
   const spent = await prisma.user.updateMany({
     where: { id: userId, credits: { gte: amount } },
     data: { credits: { decrement: amount } },
   });
   if (spent.count === 1) return "user";
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user?.teamId) return null;
+  if (!user.teamId) return null;
   const team = await prisma.team.updateMany({
     where: { id: user.teamId, credits: { gte: amount } },
     data: { credits: { decrement: amount } },
@@ -145,7 +149,7 @@ export async function spendCredits(userId: string, amount: number): Promise<Cred
 }
 
 export async function refundCredits(userId: string, amount: number, source: CreditSource) {
-  if (amount <= 0) return;
+  if (amount <= 0 || source === "unlimited") return;
   if (source === "user") {
     await prisma.user.update({ where: { id: userId }, data: { credits: { increment: amount } } });
     return;

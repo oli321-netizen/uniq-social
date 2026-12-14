@@ -109,6 +109,7 @@ export default function Dashboard() {
   const [isProcessing, setIsProcessing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [credits, setCredits] = useState(0);
+  const [unlimited, setUnlimited] = useState(false);
   const [creditsLoaded, setCreditsLoaded] = useState(false);
   const [emailVerified, setEmailVerified] = useState(true);
   const [resendingVerification, setResendingVerification] = useState(false);
@@ -203,6 +204,7 @@ export default function Dashboard() {
       .then((r) => r.json())
       .then((d) => {
         setCredits(d.credits ?? 0);
+        setUnlimited(d.unlimited === true);
         setPlan(d.plan ?? "free");
         setCreditsLoaded(true);
         setEmailVerified(d.emailVerified !== false);
@@ -229,11 +231,11 @@ export default function Dashboard() {
 
   // Show low-credits popup when balance gets low (once per session)
   useEffect(() => {
-    if (creditsLoaded && credits <= 20 && credits >= 0 && !lowCreditsShownRef.current) {
+    if (creditsLoaded && !unlimited && credits <= 20 && credits >= 0 && !lowCreditsShownRef.current) {
       lowCreditsShownRef.current = true;
       setShowLowCredits(true);
     }
-  }, [credits, creditsLoaded]);
+  }, [credits, creditsLoaded, unlimited]);
 
   // Fetch tab data when tab changes
   useEffect(() => {
@@ -419,7 +421,7 @@ export default function Dashboard() {
         const result = await processVideo(vid, copyIdx);
         results[copyIdx] = result;
         completedCopies++;
-        setCredits((prev) => Math.max(0, prev - 1));
+        if (!unlimited) setCredits((prev) => Math.max(0, prev - 1));
         setVideos((prev) =>
           prev.map((v) =>
             v.id === vid.id
@@ -438,7 +440,7 @@ export default function Dashboard() {
     const pendingVids = videos.filter((v) => v.status === "pending");
     const totalNeeded = pendingVids.length * copies;
 
-    if (credits < totalNeeded) {
+    if (!unlimited && credits < totalNeeded) {
       addToast(`Not enough credits. You need ${totalNeeded} but only have ${credits}.`, "error");
       return;
     }
@@ -599,6 +601,7 @@ export default function Dashboard() {
           pendingCount={pendingCount}
           doneCount={doneCount}
           credits={credits}
+          unlimited={unlimited}
           selectedRows={selectedRows}
           setSelectedRows={setSelectedRows}
           onPreview={(video, index) => { setPreviewIndex(index); setPreviewVid(video); }}

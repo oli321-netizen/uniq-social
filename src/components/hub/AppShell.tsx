@@ -11,6 +11,7 @@ import { InviteMembersButton } from "@/components/hub/InviteMembers";
 import UpgradeNotice from "@/components/hub/UpgradeNotice";
 import InstallButton from "@/components/InstallButton";
 import { useTheme } from "@/components/ThemeProvider";
+import { creditBalanceLabel } from "@/lib/credit-label";
 
 const PACKS = [
   { credits: 20, price: "£5.20" },
@@ -27,6 +28,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
   const [credits, setCredits] = useState<number | null>(null);
+  const [unlimited, setUnlimited] = useState(false);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [topUpError, setTopUpError] = useState("");
   const [buying, setBuying] = useState<number | null>(null);
@@ -55,7 +57,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       fetch("/api/credits")
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (!cancelled && d) setCredits(d.credits ?? 0);
+          if (!cancelled && d) {
+            setCredits(d.credits ?? 0);
+            setUnlimited(d.unlimited === true);
+          }
         })
         .catch(() => {});
     };
@@ -170,7 +175,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2">
             <NotificationsMenu />
             <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#1e2130] px-2.5 py-1 text-[12px] text-[#e6e7ee]">
-              {credits === null ? "…" : `${credits.toLocaleString()} credits`}
+              {credits === null ? "…" : creditBalanceLabel(credits, unlimited)}
             </span>
             <InviteMembersButton label="Invite" className="text-[12px] text-[#c9bcff]" />
             <button
