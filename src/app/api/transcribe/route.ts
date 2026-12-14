@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { getToken } from "next-auth/jwt";
 import { authOptions } from "@/lib/auth";
-import OpenAI from "openai";
+import OpenAI, { toStreamingFile } from "openai";
 
 export const dynamic = "force-dynamic";
 
@@ -46,7 +46,14 @@ export async function POST(req: NextRequest) {
       ? file.name
       : `audio.mp4`;
 
-    const renamedFile = new File([file], finalName, { type: file.type || "video/mp4" });
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const renamedFile = toStreamingFile(
+      (async function* () {
+        yield bytes;
+      })(),
+      finalName,
+      { type: file.type || "video/mp4" },
+    );
 
     const transcription = await openai.audio.transcriptions.create({
       file: renamedFile,

@@ -103,6 +103,25 @@ function rand(min: number, max: number): number {
   return Math.random() * (max - min) + min;
 }
 
+type UploadPart = {
+  arrayBuffer: () => Promise<ArrayBuffer>;
+  size: number;
+  type: string;
+  name: string;
+};
+
+function asUpload(value: unknown): UploadPart | null {
+  if (value == null || typeof value === "string" || typeof value !== "object") return null;
+  const record = value as { arrayBuffer?: unknown; size?: unknown; type?: unknown; name?: unknown };
+  if (typeof record.arrayBuffer !== "function" || typeof record.size !== "number" || typeof record.type !== "string") return null;
+  return {
+    arrayBuffer: record.arrayBuffer.bind(record) as () => Promise<ArrayBuffer>,
+    size: record.size,
+    type: record.type,
+    name: typeof record.name === "string" ? record.name : "",
+  };
+}
+
 function buildMetadataProfile(profileName: string): { format: string[]; video: string[]; audio: string[]; brand: string } {
   const creationTime = randomRecentTimestamp();
 
@@ -478,14 +497,14 @@ export async function POST(req: NextRequest) {
 
     let picturePath = "";
     if (config.pictureFlash) {
-      const picture = formData.get("picture");
-      if (!(picture instanceof File) || picture.size <= 0) {
+      const picture = asUpload(formData.get("picture"));
+      if (!picture || picture.size <= 0) {
         throw new Error("Add a jpg, png, or webp for picture flash.");
       }
       if (picture.size > 10 * 1024 * 1024) throw new Error("Picture must be 10 MB or smaller.");
-      const mime = (picture.type || "").toLowerCase();
+      const mime = picture.type.toLowerCase();
       const mimeOk = mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
-      const nameOk = /\.(jpe?g|png|webp)$/i.test(picture.name || "");
+      const nameOk = /\.(jpe?g|png|webp)$/i.test(picture.name);
       if (!mimeOk || !nameOk) throw new Error("Picture must be a jpg, png, or webp.");
       const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
       picturePath = path.join(tmpDir, `flash${ext}`);
