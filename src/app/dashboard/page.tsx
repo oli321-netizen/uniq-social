@@ -134,6 +134,7 @@ export default function Dashboard() {
   const [showProcessMore, setShowProcessMore] = useState(false);
   const [pictureFlash, setPictureFlash] = useState(false);
   const [pictureFile, setPictureFile] = useState<File | null>(null);
+  const [keyframeZoom, setKeyframeZoom] = useState(false);
 
   // Captions state
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
@@ -361,6 +362,7 @@ export default function Dashboard() {
           },
         } : {}),
         pictureFlash,
+        keyframeZoom,
       })
     );
     if (pictureFlash && pictureFile) formData.append("picture", pictureFile);
@@ -624,6 +626,8 @@ export default function Dashboard() {
           setPictureFlash={setPictureFlash}
           pictureName={pictureFile?.name || ""}
           onPicture={setPictureFile}
+          keyframeZoom={keyframeZoom}
+          setKeyframeZoom={setKeyframeZoom}
         />
       )}
 

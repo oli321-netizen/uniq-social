@@ -138,6 +138,8 @@ export default function ProcessView(props: {
   setPictureFlash: (value: boolean) => void;
   pictureName: string;
   onPicture: (file: File | null) => void;
+  keyframeZoom: boolean;
+  setKeyframeZoom: (value: boolean) => void;
 }) {
   const [zipping, setZipping] = useState(false);
   const { settings } = props;
@@ -294,6 +296,7 @@ export default function ProcessView(props: {
             />
           </label>
         )}
+        <Toggle label="Zoom" on={props.keyframeZoom} onClick={() => props.setKeyframeZoom(!props.keyframeZoom)} />
       </div>
 
       <details className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">
