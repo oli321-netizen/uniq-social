@@ -87,9 +87,11 @@ export async function verifyPassword(user: { password: string }, password: strin
   return bcrypt.compare(password, user.password);
 }
 
-export async function deductCredits(userId: string, amount: number): Promise<boolean> {
+export type CreditSource = "user" | "team";
+
+export async function deductCredits(userId: string, amount: number): Promise<CreditSource | null> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user) return false;
+  if (!user) return null;
 
   // Try user's own credits first
   if (user.credits >= amount) {
@@ -97,7 +99,7 @@ export async function deductCredits(userId: string, amount: number): Promise<boo
       where: { id: userId },
       data: { credits: { decrement: amount } },
     });
-    return true;
+    return "user";
   }
 
   // Fall back to team pool if user is on a team
@@ -108,11 +110,11 @@ export async function deductCredits(userId: string, amount: number): Promise<boo
         where: { id: team.id },
         data: { credits: { decrement: amount } },
       });
-      return true;
+      return "team";
     }
   }
 
-  return false;
+  return null;
 }
 
 export async function getCredits(userId: string): Promise<number> {
@@ -124,8 +126,6 @@ export async function getUserPlan(userId: string): Promise<PlanName> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   return (user?.plan as PlanName) ?? "free";
 }
-
-export type CreditSource = "user" | "team";
 
 /** Atomic spend of the same user/team balance as deductCredits. */
 export async function spendCredits(userId: string, amount: number): Promise<CreditSource | null> {

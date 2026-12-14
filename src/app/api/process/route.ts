@@ -7,7 +7,7 @@ import { randomUUID, createHash } from "crypto";
 import { getServerSession } from "next-auth";
 import { getToken } from "next-auth/jwt";
 import { authOptions } from "@/lib/auth";
-import { deductCredits } from "@/lib/users";
+import { deductCredits, refundCredits, type CreditSource } from "@/lib/users";
 import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/prisma";
 
@@ -338,6 +338,8 @@ async function processInBatches<T>(
 
 export async function POST(req: NextRequest) {
   let tmpDir: string | undefined;
+  let chargedUserId: string | undefined;
+  let creditSource: CreditSource | null = null;
 
   try {
     // Auth check — try session first, fall back to JWT
@@ -379,16 +381,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Too many requests. Please wait a moment." }, { status: 429 });
     }
     // Deduct 1 credit
-    const charged = await deductCredits(userId, 1);
-    if (!charged) {
+    creditSource = await deductCredits(userId, 1);
+    if (!creditSource) {
       return NextResponse.json({ error: "Insufficient credits" }, { status: 402 });
     }
+    chargedUserId = userId;
 
     const formData = await req.formData();
     const file = formData.get("video") as File;
     const configStr = formData.get("config") as string;
 
     if (!file) {
+      await refundCredits(userId, 1, creditSource).catch(() => {});
+      creditSource = null;
       return NextResponse.json({ error: "No video file provided" }, { status: 400 });
     }
 
@@ -553,7 +558,7 @@ export async function POST(req: NextRequest) {
     let vf = `crop=${cropW}:${cropH}:${cropX}:${cropY},scale=${origW}:${origH}`;
     if (config.mirror) vf += ",hflip";
     if (config.grain) {
-      const seedArg = config.noiseSeed && noiseSeedVal > 0 ? `:seed=${noiseSeedVal}` : "";
+      const seedArg = config.noiseSeed && noiseSeedVal > 0 ? `:all_seed=${noiseSeedVal}` : "";
       vf += `,noise=alls=${config.grainIntensity}:allf=t${seedArg}`;
     }
     if (config.sharpen) vf += `,unsharp=3:3:${config.sharpenAmount}:3:3:0.0`;
@@ -826,6 +831,11 @@ export async function POST(req: NextRequest) {
   } catch (error: unknown) {
     // Cleanup on error
     if (tmpDir) rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    if (chargedUserId && creditSource) {
+      await refundCredits(chargedUserId, 1, creditSource).catch((refundError) => {
+        console.error("Credit refund failed:", refundError);
+      });
+    }
 
     console.error("Processing error:", error);
     const message = error instanceof Error ? error.message : "Unknown error";
