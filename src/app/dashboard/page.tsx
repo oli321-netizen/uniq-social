@@ -19,7 +19,7 @@ import {
   Search,
   AlertTriangle,
 } from "lucide-react";
-import ProcessView from "@/components/hub/ProcessView";
+import ProcessView, { pollProcessJob } from "@/components/hub/ProcessView";
 import PlanList from "@/components/hub/PlanList";
 
 type VideoOutput = {
@@ -380,24 +380,20 @@ export default function Dashboard() {
           body: formData,
         });
 
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          // Don't retry on auth/credit errors
           if (res.status === 401 || res.status === 402) {
-            throw new Error(errData.error || `Processing failed: ${res.statusText}`);
+            throw new Error(data.error || `Processing failed: ${res.statusText}`);
           }
-          if (attempt < retries) continue; // retry on server errors
-          throw new Error(errData.error || `Processing failed: ${res.statusText}`);
+          if (attempt < retries) continue;
+          throw new Error(data.error || `Processing failed: ${res.statusText}`);
         }
-
-        const rawBlob = await res.blob();
-        // Force video/mp4 MIME type so OS treats it as a video, not a document
-        const blob = new Blob([rawBlob], { type: "video/mp4" });
+        if (!data.jobId) throw new Error("Processing did not start");
+        const finished = await pollProcessJob(data.jobId);
         const ext = vid.name.split(".").pop() || "mp4";
         const suffix = copies > 1 ? `_v${copyIndex + 1}` : "";
         const filename = vid.name.replace(`.${ext}`, `_uniq${suffix}.mp4`);
-        const url = URL.createObjectURL(blob);
-        return { url, filename };
+        return { url: finished.url, filename };
       } catch (err) {
         if (attempt >= retries) throw err;
         // Wait briefly before retry
