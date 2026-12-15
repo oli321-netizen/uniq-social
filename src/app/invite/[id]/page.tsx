@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { signIn } from "next-auth/react";
 import { Fingerprint, Loader2, Users, Zap, Check } from "lucide-react";
+import { signInFailureMessage, signupFollowUp } from "@/lib/invite-signup";
 
 type InviteDetails = {
   id: string;
@@ -18,6 +20,11 @@ export default function InvitePage() {
   const [invite, setInvite] = useState<InviteDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [formError, setFormError] = useState("");
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [mode, setMode] = useState<"create" | "sign-in">("create");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     async function fetchInvite() {
@@ -37,16 +44,69 @@ export default function InvitePage() {
     if (params.id) fetchInvite();
   }, [params.id]);
 
-  const handleAccept = () => {
-    if (!invite) return;
-    // Redirect to signup with pre-filled email and invite ID
-    const searchParams = new URLSearchParams({
-      signup: "true",
-      email: invite.email,
-      invite: invite.id,
+  async function signInAndJoin(address: string, secret: string) {
+    const signed = await signIn("credentials", { email: address, password: secret, redirect: false });
+    const message = signInFailureMessage(signed?.error);
+    if (message) {
+      setFormError(message);
+      setBusy(false);
+      return;
+    }
+    const accept = await fetch("/api/team", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "accept", inviteId: invite?.id }),
     });
-    router.push(`/login?${searchParams.toString()}`);
-  };
+    const body = await accept.json().catch(() => ({}));
+    if (!accept.ok) {
+      setFormError(body.error || "Signed in, but the invite could not be accepted.");
+      setBusy(false);
+      return;
+    }
+    router.push("/dashboard");
+  }
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!invite) return;
+    setFormError("");
+    setBusy(true);
+    try {
+      if (mode === "sign-in") {
+        await signInAndJoin(invite.email, password);
+        return;
+      }
+      const res = await fetch("/api/auth/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email: invite.email, password, inviteId: invite.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const step = signupFollowUp(data);
+      if (step === "switch-to-sign-in") {
+        setMode("sign-in");
+        setFormError(data.error || "This email already has an account. Sign in to join the team.");
+        setBusy(false);
+        return;
+      }
+      if (step !== "sign-in") {
+        setFormError(data.error || "Could not create the account.");
+        setBusy(false);
+        return;
+      }
+      const signed = await signIn("credentials", { email: invite.email, password, redirect: false });
+      const message = signInFailureMessage(signed?.error);
+      if (message) {
+        setFormError(message);
+        setBusy(false);
+        return;
+      }
+      router.push("/dashboard");
+    } catch {
+      setFormError("Something went wrong. Try again.");
+      setBusy(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -135,16 +195,60 @@ export default function InvitePage() {
             </div>
           </div>
 
-          <button
-            onClick={handleAccept}
-            className="w-full py-3.5 rounded-xl font-medium text-sm bg-purple-600 hover:bg-purple-700 text-white transition-all flex items-center justify-center gap-2 hover:shadow-lg hover:shadow-purple-500/20"
-          >
-            Accept & Create Account
-          </button>
+          <form onSubmit={handleSubmit} className="space-y-3">
+            {formError && (
+              <p className="rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-300">{formError}</p>
+            )}
+            {mode === "create" && (
+              <label className="block text-xs text-slate-500">
+                Name
+                <input
+                  required
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  autoComplete="name"
+                  className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-3 py-3 text-sm text-white outline-none"
+                />
+              </label>
+            )}
+            <label className="block text-xs text-slate-500">
+              Email
+              <input
+                type="email"
+                readOnly
+                value={invite.email}
+                aria-label="Email"
+                className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-3 py-3 text-sm text-slate-300 outline-none"
+              />
+            </label>
+            <label className="block text-xs text-slate-500">
+              Password
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                autoComplete={mode === "create" ? "new-password" : "current-password"}
+                placeholder={mode === "create" ? "At least 6 characters" : "Your password"}
+                className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-3 py-3 text-sm text-white outline-none placeholder:text-slate-600"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-3.5 rounded-xl font-medium text-sm bg-purple-600 hover:bg-purple-700 text-white transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : mode === "create" ? "Create account and join" : "Sign in and join"}
+            </button>
+          </form>
 
-          <p className="text-center text-xs text-slate-600 mt-4">
-            Invite sent to <span className="text-slate-400">{invite.email}</span>
-          </p>
+          <div className="mt-4 flex items-center justify-between text-xs">
+            <button type="button" className="text-slate-500 hover:text-purple-400" onClick={() => { setMode(mode === "create" ? "sign-in" : "create"); setFormError(""); }}>
+              {mode === "create" ? "Already have an account? Sign in" : "Need an account? Sign up"}
+            </button>
+            <a href={`/forgot-password?email=${encodeURIComponent(invite.email)}`} className="text-slate-500 hover:text-purple-400">Forgot password?</a>
+          </div>
         </div>
       </div>
     </div>
