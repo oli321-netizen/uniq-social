@@ -101,5 +101,5 @@ export function punchZoomFilter(width: number, height: number, zooms: PunchZoom[
   const zoom = zoomExpr(zooms);
   const x = pan(width, zoom, offsetExpr(zooms, "offsetX"));
   const y = pan(height, zoom, offsetExpr(zooms, "offsetY"));
-  return `scale=w='${scaled(width, zoom)}':h='${scaled(height, zoom)}':eval=frame,crop=${width}:${height}:x='${x}':y='${y}',setsar=1`;
+  return `scale=w='${scaled(width, zoom)}':h='${scaled(height, zoom)}':eval=frame,crop=${width}:${height}:x='${x}':y='${y}',setsar=1,format=yuv420p`;
 }

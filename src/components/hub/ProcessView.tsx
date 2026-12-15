@@ -53,6 +53,24 @@ type VideoRow = {
   completedCopies?: number;
 };
 
+export async function pollProcessJob(jobId: string, onProgress?: (progress: number) => void): Promise<{ url: string; filename: string }> {
+  for (;;) {
+    const res = await fetch(`/api/process/${jobId}`, { cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) throw new Error(data.error || "Unauthorized");
+    if (!res.ok) throw new Error(data.error || "Processing failed");
+    if (typeof data.progress === "number") onProgress?.(data.progress);
+    if (data.status === "failed") throw new Error(data.error || "Processing failed");
+    if (data.status === "done" && data.resultUrl) {
+      const file = await fetch(data.resultUrl);
+      if (!file.ok) throw new Error("Could not download the finished video");
+      const blob = new Blob([await file.arrayBuffer()], { type: "video/mp4" });
+      return { url: URL.createObjectURL(blob), filename: data.filename || "uniq.mp4" };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+  }
+}
+
 function clock(seconds?: number) {
   if (!seconds || !Number.isFinite(seconds)) return "—";
   const total = Math.max(0, Math.round(seconds));

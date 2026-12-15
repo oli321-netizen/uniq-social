@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { writeFile, readFile, mkdir, rm } from "fs/promises";
+import { writeFile, mkdir, rm } from "fs/promises";
 import { exec } from "child_process";
 import { promisify } from "util";
 import path from "path";
@@ -11,8 +11,14 @@ import { deductCredits, refundCredits, type CreditSource } from "@/lib/users";
 import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/prisma";
 import { planPunchZooms, punchZoomFilter } from "@/lib/keyframe-zoom";
+import { ensureYuv420, evenDim, h264EncodeArgs } from "@/lib/h264-encode";
+import { withFfmpegSlot } from "@/lib/ffmpeg-slot";
+import { createProcessJob, updateProcessJob } from "@/lib/process-jobs";
 
-const execAsync = promisify(exec);
+const rawExec = promisify(exec);
+function execAsync(command: string, options?: { maxBuffer?: number }) {
+  return withFfmpegSlot(() => rawExec(command, options)) as Promise<{ stdout: string; stderr: string }>;
+}
 
 // Increase exec buffer to 50MB for large video outputs
 const EXEC_OPTIONS = { maxBuffer: 50 * 1024 * 1024 };
@@ -262,13 +268,14 @@ async function insertPictureFrame(videoPath: string, imagePath: string, outputPa
   const lo = Math.min(last, Math.max(0, Math.ceil(last * 0.15)));
   const hi = Math.max(lo, Math.min(last, Math.floor(last * 0.85)));
   const frame = lo + Math.floor(Math.random() * (hi - lo + 1));
-  const pix = video.pix_fmt && /^[a-z0-9]+$/i.test(video.pix_fmt) ? video.pix_fmt : "yuv420p";
+  const width = evenDim(video.width);
+  const height = evenDim(video.height);
   const rate = Number(fps.toFixed(3));
-  const graph = `[0:v]select='lt(n,${frame})',setpts=PTS-STARTPTS[pre];[0:v]select='gt(n,${frame})',setpts=PTS-STARTPTS[post];[1:v]scale=${video.width}:${video.height}:force_original_aspect_ratio=decrease,pad=${video.width}:${video.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=${pix},fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one];[pre][one][post]concat=n=3:v=1:a=0[v]`;
+  const graph = `[0:v]format=yuv420p,select='lt(n,${frame})',setpts=PTS-STARTPTS[pre];[0:v]format=yuv420p,select='gt(n,${frame})',setpts=PTS-STARTPTS[post];[1:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one];[pre][one][post]concat=n=3:v=1:a=0,format=yuv420p[v]`;
   const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
   await execAsync(
     `ffmpeg -y -i "${videoPath}" -i "${imagePath}" -filter_complex "${graph}" -map "[v]" ${audioMap} ` +
-      `-c:v libx264 -profile:v high -preset veryfast -tune zerolatency -crf ${crf} -pix_fmt ${pix} -movflags +faststart "${outputPath}"`,
+      `${h264EncodeArgs({ crf, tune: "zerolatency" })} -movflags +faststart "${outputPath}"`,
     EXEC_OPTIONS
   );
   return frame;
@@ -296,7 +303,7 @@ async function applyPunchZooms(videoPath: string, outputPath: string, crf: numbe
   const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
   await execAsync(
     `ffmpeg -y -i "${videoPath}" -filter_complex_script "${graphPath}" -map "[v]" ${audioMap} ` +
-      `-c:v libx264 -profile:v high -preset veryfast -tune zerolatency -crf ${crf} -pix_fmt yuv420p -movflags +faststart "${outputPath}"`,
+      `${h264EncodeArgs({ crf, tune: "zerolatency" })} -movflags +faststart "${outputPath}"`,
     EXEC_OPTIONS
   );
   console.info(
@@ -553,6 +560,10 @@ export async function POST(req: NextRequest) {
       await writeFile(picturePath, Buffer.from(await picture.arrayBuffer()));
     }
 
+    createProcessJob(jobId, userId);
+    void (async () => {
+    try {
+    updateProcessJob(jobId, { status: "processing", progress: 5 });
     // Get video info
     const { stdout: probeOut } = await execAsync(
       `ffprobe -v quiet -print_format json -show_format -show_streams "${inputPath}"`,
@@ -566,8 +577,8 @@ export async function POST(req: NextRequest) {
     let origFps = 30;
     for (const stream of probeData.streams) {
       if (stream.codec_type === "video") {
-        origW = parseInt(stream.width);
-        origH = parseInt(stream.height);
+        origW = evenDim(parseInt(stream.width, 10));
+        origH = evenDim(parseInt(stream.height, 10));
         // Parse frame rate — r_frame_rate is e.g. "30/1" or "30000/1001"
         if (stream.r_frame_rate) {
           const parts = stream.r_frame_rate.split("/");
@@ -613,8 +624,6 @@ export async function POST(req: NextRequest) {
     // it disables B-frames which is a detectable signature for phone-shot content)
     const h264Profiles = ["main", "high"];
     const h264Profile = config.encodingProfileRandom ? pickRandom(h264Profiles) : "high";
-    const h264Levels = ["4.0", "4.1", "4.2", "5.0", "5.1"];
-    const h264Level = config.encodingProfileRandom ? pickRandom(h264Levels) : "4.1";
 
     // Anti-detection: audio bitrate randomisation — 96k to 192k
     const audioBitrates = [96, 112, 128, 144, 160, 192];
@@ -732,6 +741,7 @@ export async function POST(req: NextRequest) {
 
         // === SPEED OPTIMISATION 2: Use veryfast preset (not ultrafast — ultrafast disables CABAC/B-frames, making profile effectively Constrained Baseline) with randomised CRF/GOP ===
         const speedVf = speedFactor !== 1.0 ? `,setpts=${(1 / speedFactor).toFixed(6)}*PTS` : "";
+        const videoFilter = ensureYuv420(`${vf}${speedVf}`);
 
         // Build audio filter chain
         const afFilters: string[] = [];
@@ -746,25 +756,20 @@ export async function POST(req: NextRequest) {
         if (audioLowpass > 0) afFilters.push(`lowpass=f=${audioLowpass}`);
         const afArg = afFilters.length > 0 ? `-af "${afFilters.join(",")}" ` : "";
 
-        // Anti-detection: H.264 profile/level randomisation (always set profile to avoid baseline default)
-        const profileArg = config.encodingProfileRandom ? `-level ${h264Level} ` : "";
-
-        // Anti-detection v2: per-segment GOP scatter — each segment gets a different keyframe interval
         const segGop = config.gopScatter ? Math.floor(rand(24, 72)) : gopSize;
-
-        // Anti-detection v2: frame rate micro-shift — alter output fps by ±0.15 (imperceptible, breaks temporal hash)
-        const fpsArg = fpsShift !== 0 ? `-r ${(origFps + fpsShift).toFixed(3)} ` : "";
+        const fpsOut = fpsShift !== 0 ? origFps + fpsShift : null;
 
         await execAsync(
-          `ffmpeg -y -ss ${actualStart} -i "${inputPath}" -t ${segDur} ` +
-            `-vf "${vf}${speedVf}" ${afArg}-c:v libx264 -profile:v ${h264Profile} -preset veryfast -crf ${crfValue} -g ${segGop} ` +
-            `${profileArg}${fpsArg}-c:a aac -b:a ${audioBitrate}k -pix_fmt yuv420p -threads 2 "${segPath}"`,
+          `ffmpeg -y -ss ${actualStart} -i "${inputPath}" -t ${segDur} -map 0:v:0 -map 0:a:0? ` +
+            `-vf "${videoFilter}" ${afArg}${h264EncodeArgs({ crf: crfValue, profile: h264Profile, gop: segGop, fps: fpsOut })} ` +
+            `-c:a aac -b:a ${audioBitrate}k -threads 2 "${segPath}"`,
           EXEC_OPTIONS
         );
         segFiles[i] = segPath;
       },
       3 // Process 3 segments concurrently
     );
+    updateProcessJob(jobId, { progress: 45 });
 
     // Concat segments (stream copy — instant)
     const concatPath = path.join(tmpDir, "concat.txt");
@@ -854,8 +859,8 @@ export async function POST(req: NextRequest) {
     if (postVfParts.length > 0) {
       const combinedOutput = path.join(tmpDir, "output_combined.mp4");
       await execAsync(
-        `ffmpeg -y -i "${outputPath}" -vf "${postVfParts.join(",")}" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+        `ffmpeg -y -i "${outputPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(postVfParts.join(","))}" ` +
+          `${h264EncodeArgs({ crf: crfValue })} -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${combinedOutput}"`,
         EXEC_OPTIONS
       );
@@ -887,8 +892,8 @@ export async function POST(req: NextRequest) {
       const chromaOutput = path.join(tmpDir, "output_chroma.mp4");
       // Single pass: convert to 422 and back in one filtergraph
       await execAsync(
-        `ffmpeg -y -i "${noisePath}" -vf "format=yuv422p,format=yuv420p" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -c:a copy ` +
+        `ffmpeg -y -i "${noisePath}" -map 0:v:0 -map 0:a:0? -vf "format=yuv422p,format=yuv420p,setsar=1" ` +
+          `${h264EncodeArgs({ crf: crfValue })} -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${chromaOutput}"`,
         EXEC_OPTIONS
       );
@@ -907,9 +912,9 @@ export async function POST(req: NextRequest) {
       const startPadSec = (startPadMs / 1000).toFixed(3);
       const endPadSec = (endPadMs / 1000).toFixed(3);
       await execAsync(
-        `ffmpeg -y -i "${hammerPath}" -vf "tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone" ` +
+        `ffmpeg -y -i "${hammerPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(`tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone`)}" ` +
           `-af "adelay=${startPadMs}|${startPadMs},apad=pad_dur=${endPadSec}" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a aac -b:a ${audioBitrate}k ` +
+          `${h264EncodeArgs({ crf: crfValue })} -c:a aac -b:a ${audioBitrate}k ` +
           `-f mp4 -brand isom -movflags +faststart "${padOutput}"`,
         EXEC_OPTIONS
       );
@@ -926,8 +931,8 @@ export async function POST(req: NextRequest) {
       const captionOutput = path.join(tmpDir, "output_captioned.mp4");
       // Burn subtitles using ASS filter — re-encode video with captions overlay
       await execAsync(
-        `ffmpeg -y -i "${padPath}" -vf "ass=${assPath}" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+        `ffmpeg -y -i "${padPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(`ass=${assPath}`)}" ` +
+          `${h264EncodeArgs({ crf: crfValue })} -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${captionOutput}"`,
         EXEC_OPTIONS
       );
@@ -943,8 +948,8 @@ export async function POST(req: NextRequest) {
       // Shift hue of first 2 frames by a random amount, making the thumbnail unique
       const hueShift = Math.floor(rand(1, 360));
       await execAsync(
-        `ffmpeg -y -i "${captionedPath}" -vf "select='if(lt(n\\,2),1,1)',hue=h='if(lt(t,0.08),${hueShift},0)'" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+        `ffmpeg -y -i "${captionedPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(`select='if(lt(n\\,2),1,1)',hue=h='if(lt(t,0.08),${hueShift},0)'`)}" ` +
+          `${h264EncodeArgs({ crf: crfValue })} -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${thumbPath}"`,
         EXEC_OPTIONS
       );
@@ -983,8 +988,8 @@ export async function POST(req: NextRequest) {
       scaledW = scaledW - (scaledW % 2);
       scaledH = scaledH - (scaledH % 2);
       await execAsync(
-        `ffmpeg -y -i "${finalOutputPath}" -vf "scale=${scaledW}:${scaledH}:flags=bicubic" ` +
-          `-r 30 -c:v libx264 -profile:v high -preset superfast -crf ${crfValue} -pix_fmt yuv420p -threads 8 -c:a copy ` +
+        `ffmpeg -y -i "${finalOutputPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(`scale=${scaledW}:${scaledH}:flags=bicubic`)}" ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${upscalePath}"`,
         EXEC_OPTIONS
       );
@@ -993,7 +998,8 @@ export async function POST(req: NextRequest) {
       // Already 4K or larger — just lock to 30fps
       const fpsPath = path.join(tmpDir, "output_30fps.mp4");
       await execAsync(
-        `ffmpeg -y -i "${finalOutputPath}" -r 30 -c:v libx264 -profile:v high -preset superfast -crf ${crfValue} -pix_fmt yuv420p -threads 8 -c:a copy ` +
+        `ffmpeg -y -i "${finalOutputPath}" -map 0:v:0 -map 0:a:0? ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${fpsPath}"`,
         EXEC_OPTIONS
       );
@@ -1021,11 +1027,11 @@ export async function POST(req: NextRequest) {
       EXEC_OPTIONS
     );
 
-    // Read output and return
-    const outputBuffer = await readFile(cleanedPath);
-
-    // Cleanup entire tmp dir
-    rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    updateProcessJob(jobId, { status: "done", progress: 100, outputPath: cleanedPath, filename: `uniq_${Date.now()}.mp4` });
+    const finishedDir = tmpDir;
+    setTimeout(() => {
+      if (finishedDir) rm(finishedDir, { recursive: true, force: true }).catch(() => {});
+    }, 30 * 60 * 1000);
 
     // Log processing job + history
     try {
@@ -1064,26 +1070,29 @@ export async function POST(req: NextRequest) {
       ]);
     } catch {}
 
-    return new NextResponse(outputBuffer, {
-      headers: {
-        "Content-Type": "video/mp4",
-        "Content-Disposition": `attachment; filename="uniq_${Date.now()}.mp4"`,
-      },
-    });
   } catch (error: unknown) {
-    // Cleanup on error
     if (tmpDir) rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     if (chargedUserId && creditSource) {
       await refundCredits(chargedUserId, 1, creditSource).catch((refundError) => {
         console.error("Credit refund failed:", refundError);
       });
     }
-
-    console.error("Processing error:", error);
     const message = error instanceof Error ? error.message : "Unknown error";
-    return NextResponse.json(
-      { error: "Processing failed", details: message },
-      { status: 500 }
-    );
+    updateProcessJob(jobId, { status: "failed", error: message, progress: 0 });
+    console.error("Processing error:", error);
+  }
+  })();
+
+    return NextResponse.json({ jobId });
+  } catch (error: unknown) {
+    if (tmpDir) rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    if (chargedUserId && creditSource) {
+      await refundCredits(chargedUserId, 1, creditSource).catch((refundError) => {
+        console.error("Credit refund failed:", refundError);
+      });
+    }
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("Processing error:", error);
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
