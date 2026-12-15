@@ -268,7 +268,7 @@ async function insertPictureFrame(videoPath: string, imagePath: string, outputPa
   const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
   await execAsync(
     `ffmpeg -y -i "${videoPath}" -i "${imagePath}" -filter_complex "${graph}" -map "[v]" ${audioMap} ` +
-      `-c:v libx264 -profile:v high -preset veryfast -tune zerolatency -crf ${crf} -pix_fmt ${pix} -threads 2 -movflags +faststart "${outputPath}"`,
+      `-c:v libx264 -profile:v high -preset veryfast -tune zerolatency -crf ${crf} -pix_fmt ${pix} -movflags +faststart "${outputPath}"`,
     EXEC_OPTIONS
   );
   return frame;
@@ -296,7 +296,7 @@ async function applyPunchZooms(videoPath: string, outputPath: string, crf: numbe
   const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
   await execAsync(
     `ffmpeg -y -i "${videoPath}" -filter_complex_script "${graphPath}" -map "[v]" ${audioMap} ` +
-      `-c:v libx264 -profile:v high -preset veryfast -tune zerolatency -crf ${crf} -pix_fmt yuv420p -threads 2 -movflags +faststart "${outputPath}"`,
+      `-c:v libx264 -profile:v high -preset veryfast -tune zerolatency -crf ${crf} -pix_fmt yuv420p -movflags +faststart "${outputPath}"`,
     EXEC_OPTIONS
   );
   console.info(
@@ -763,7 +763,7 @@ export async function POST(req: NextRequest) {
         );
         segFiles[i] = segPath;
       },
-      2 // Process 2 segments concurrently (3 exhausts threads on shared infra)
+      3 // Process 3 segments concurrently
     );
 
     // Concat segments (stream copy — instant)
@@ -855,7 +855,7 @@ export async function POST(req: NextRequest) {
       const combinedOutput = path.join(tmpDir, "output_combined.mp4");
       await execAsync(
         `ffmpeg -y -i "${outputPath}" -vf "${postVfParts.join(",")}" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -threads 2 -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${combinedOutput}"`,
         EXEC_OPTIONS
       );
@@ -888,7 +888,7 @@ export async function POST(req: NextRequest) {
       // Single pass: convert to 422 and back in one filtergraph
       await execAsync(
         `ffmpeg -y -i "${noisePath}" -vf "format=yuv422p,format=yuv420p" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -threads 2 -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${chromaOutput}"`,
         EXEC_OPTIONS
       );
@@ -909,7 +909,7 @@ export async function POST(req: NextRequest) {
       await execAsync(
         `ffmpeg -y -i "${hammerPath}" -vf "tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone" ` +
           `-af "adelay=${startPadMs}|${startPadMs},apad=pad_dur=${endPadSec}" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -threads 2 -c:a aac -b:a ${audioBitrate}k ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a aac -b:a ${audioBitrate}k ` +
           `-f mp4 -brand isom -movflags +faststart "${padOutput}"`,
         EXEC_OPTIONS
       );
@@ -927,7 +927,7 @@ export async function POST(req: NextRequest) {
       // Burn subtitles using ASS filter — re-encode video with captions overlay
       await execAsync(
         `ffmpeg -y -i "${padPath}" -vf "ass=${assPath}" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -threads 2 -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${captionOutput}"`,
         EXEC_OPTIONS
       );
@@ -944,7 +944,7 @@ export async function POST(req: NextRequest) {
       const hueShift = Math.floor(rand(1, 360));
       await execAsync(
         `ffmpeg -y -i "${captionedPath}" -vf "select='if(lt(n\\,2),1,1)',hue=h='if(lt(t,0.08),${hueShift},0)'" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -threads 2 -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${thumbPath}"`,
         EXEC_OPTIONS
       );
@@ -984,7 +984,7 @@ export async function POST(req: NextRequest) {
       scaledH = scaledH - (scaledH % 2);
       await execAsync(
         `ffmpeg -y -i "${finalOutputPath}" -vf "scale=${scaledW}:${scaledH}:flags=lanczos" ` +
-          `-r 30 -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -threads 2 -c:a copy ` +
+          `-r 30 -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${upscalePath}"`,
         EXEC_OPTIONS
       );
@@ -993,7 +993,7 @@ export async function POST(req: NextRequest) {
       // Already 4K or larger — just lock to 30fps
       const fpsPath = path.join(tmpDir, "output_30fps.mp4");
       await execAsync(
-        `ffmpeg -y -i "${finalOutputPath}" -r 30 -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -threads 2 -c:a copy ` +
+        `ffmpeg -y -i "${finalOutputPath}" -r 30 -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${fpsPath}"`,
         EXEC_OPTIONS
       );
