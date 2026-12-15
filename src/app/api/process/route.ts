@@ -886,76 +886,75 @@ export async function POST(req: NextRequest) {
       noisePath = noiseOutput;
     }
 
-    // === Anti-detection v2: Chroma jitter — single pass 420→422→420 ===
-    let chromaPath = noisePath;
+    // === MERGED FINAL PASS ===
+    // Chroma jitter + duration pad + captions + thumbnail + 4K upscale + 30fps
+    // merged into ONE encode pass instead of 3-6 separate passes.
+    // Same filters, same parameters, same bypass — just fewer ffmpeg calls.
+    // Picture flash and keyframe zoom stay separate (they need filter_complex).
+
+    const mergedVfParts: string[] = [];
+    let mergedAf = "";
+    let mergedAudioEncode = "-c:a copy";
+
+    // Chroma jitter (was separate pass: 420→422→420)
     if (config.chromaJitter) {
-      const chromaOutput = path.join(tmpDir, "output_chroma.mp4");
-      // Single pass: convert to 422 and back in one filtergraph
-      await execAsync(
-        `ffmpeg -y -i "${noisePath}" -map 0:v:0 -map 0:a:0? -vf "format=yuv422p,format=yuv420p,setsar=1" ` +
-          `${h264EncodeArgs({ crf: crfValue })} -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${chromaOutput}"`,
-        EXEC_OPTIONS
-      );
-      chromaPath = chromaOutput;
+      mergedVfParts.push("format=yuv422p");
     }
 
-    const hammerPath = chromaPath;
-
-    // === Anti-detection: Duration micro-pad — add tiny black+silent padding at start/end ===
-    let padPath = hammerPath;
+    // Duration pad (was separate pass: tpad + adelay/apad)
+    const startPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
+    const endPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
     if (config.durationPad) {
-      const padOutput = path.join(tmpDir, "output_pad.mp4");
-      // Add 10-80ms of black+silence at start and/or end — changes total duration fingerprint
-      const startPadMs = Math.floor(rand(10, 80));
-      const endPadMs = Math.floor(rand(10, 80));
       const startPadSec = (startPadMs / 1000).toFixed(3);
       const endPadSec = (endPadMs / 1000).toFixed(3);
-      await execAsync(
-        `ffmpeg -y -i "${hammerPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(`tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone`)}" ` +
-          `-af "adelay=${startPadMs}|${startPadMs},apad=pad_dur=${endPadSec}" ` +
-          `${h264EncodeArgs({ crf: crfValue })} -c:a aac -b:a ${audioBitrate}k ` +
-          `-f mp4 -brand isom -movflags +faststart "${padOutput}"`,
-        EXEC_OPTIONS
-      );
-      padPath = padOutput;
+      mergedVfParts.push(`tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone`);
+      mergedAf = `adelay=${startPadMs}|${startPadMs},apad=pad_dur=${endPadSec}`;
+      mergedAudioEncode = `-c:a aac -b:a ${audioBitrate}k`;
     }
 
-    // === Optional captions burn-in ===
-    let captionedPath = padPath;
+    // Captions burn-in (was separate pass)
     if (config.captions?.enabled && config.captions.words?.length > 0) {
       const assContent = generateASS(config.captions, origW, origH);
       const assPath = path.join(tmpDir, "captions.ass");
       await writeFile(assPath, assContent);
-
-      const captionOutput = path.join(tmpDir, "output_captioned.mp4");
-      // Burn subtitles using ASS filter — re-encode video with captions overlay
-      await execAsync(
-        `ffmpeg -y -i "${padPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(`ass=${assPath}`)}" ` +
-          `${h264EncodeArgs({ crf: crfValue })} -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${captionOutput}"`,
-        EXEC_OPTIONS
-      );
-      captionedPath = captionOutput;
+      mergedVfParts.push(`ass=${assPath}`);
     }
 
-    // === Optional thumbnail randomisation ===
-    // Adds a very short (0.04s) unique colour flash at frame 1 then removes it,
-    // forcing the platform to generate a different thumbnail hash
-    let finalOutputPath = captionedPath;
+    // Thumbnail randomisation (was separate pass)
     if (config.thumbnailRandomise) {
-      const thumbPath = path.join(tmpDir, "output_thumb.mp4");
-      // Shift hue of first 2 frames by a random amount, making the thumbnail unique
       const hueShift = Math.floor(rand(1, 360));
-      await execAsync(
-        `ffmpeg -y -i "${captionedPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(`select='if(lt(n\\,2),1,1)',hue=h='if(lt(t,0.08),${hueShift},0)'`)}" ` +
-          `${h264EncodeArgs({ crf: crfValue })} -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${thumbPath}"`,
-        EXEC_OPTIONS
-      );
-      finalOutputPath = thumbPath;
+      mergedVfParts.push(`select='if(lt(n\\,2),1,1)'`, `hue=h='if(lt(t,0.08),${hueShift},0)'`);
     }
 
+    // 4K upscale (was separate pass)
+    if (origW < 3840 && origH < 2160) {
+      let scaledW: number, scaledH: number;
+      if (origW / origH >= 16 / 9) {
+        scaledW = 3840;
+        scaledH = Math.round((3840 / origW) * origH);
+      } else {
+        scaledH = 3840;
+        scaledW = Math.round((3840 / origH) * origW);
+      }
+      scaledW = scaledW - (scaledW % 2);
+      scaledH = scaledH - (scaledH % 2);
+      mergedVfParts.push(`scale=${scaledW}:${scaledH}:flags=bicubic`);
+    }
+
+    // ensureYuv420 appends format=yuv420p,setsar=1 at the end of the chain
+    const mergedVf = ensureYuv420(mergedVfParts.join(","));
+    const mergedAfArg = mergedAf ? `-af "${mergedAf}" ` : "";
+    const mergedPath = path.join(tmpDir, "output_merged.mp4");
+
+    await execAsync(
+      `ffmpeg -y -i "${noisePath}" -map 0:v:0 -map 0:a:0? -vf "${mergedVf}" ${mergedAfArg}` +
+        `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 ${mergedAudioEncode} ` +
+        `-f mp4 -brand isom -movflags +faststart "${mergedPath}"`,
+      EXEC_OPTIONS
+    );
+    let finalOutputPath = mergedPath;
+
+    // Picture flash stays separate (uses filter_complex with concat)
     if (picturePath) {
       const flashed = path.join(tmpDir, "output_flash.mp4");
       const frame = await insertPictureFrame(finalOutputPath, picturePath, flashed, crfValue);
@@ -963,47 +962,11 @@ export async function POST(req: NextRequest) {
       console.info(`[process] picture flash frame ${frame}`);
     }
 
+    // Keyframe zoom stays separate (uses filter_complex with zoompan)
     if (config.keyframeZoom) {
       const zoomed = path.join(tmpDir, "output_zoom.mp4");
       const applied = await applyPunchZooms(finalOutputPath, zoomed, crfValue);
       if (applied) finalOutputPath = zoomed;
-    }
-
-    // === 4K upscale + 30fps lock ===
-    // Upscales to 4K (3840px on longest side) using lanczos for sharpness,
-    // and locks output to exactly 30fps. Platforms re-compress uploads;
-    // starting from 4K means more detail survives.
-    const upscalePath = path.join(tmpDir, "output_4k.mp4");
-    if (origW < 3840 && origH < 2160) {
-      // Calculate 4K dimensions preserving aspect ratio, ensure even
-      let scaledW: number, scaledH: number;
-      if (origW / origH >= 16 / 9) {
-        scaledW = 3840;
-        scaledH = Math.round((3840 / origW) * origH);
-      } else {
-        // Portrait (most common for reels)
-        scaledH = 3840;
-        scaledW = Math.round((3840 / origH) * origW);
-      }
-      scaledW = scaledW - (scaledW % 2);
-      scaledH = scaledH - (scaledH % 2);
-      await execAsync(
-        `ffmpeg -y -i "${finalOutputPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(`scale=${scaledW}:${scaledH}:flags=bicubic`)}" ` +
-          `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${upscalePath}"`,
-        EXEC_OPTIONS
-      );
-      finalOutputPath = upscalePath;
-    } else {
-      // Already 4K or larger — just lock to 30fps
-      const fpsPath = path.join(tmpDir, "output_30fps.mp4");
-      await execAsync(
-        `ffmpeg -y -i "${finalOutputPath}" -map 0:v:0 -map 0:a:0? ` +
-          `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${fpsPath}"`,
-        EXEC_OPTIONS
-      );
-      finalOutputPath = fpsPath;
     }
 
     // === Strip stream-level encoder tags ===
