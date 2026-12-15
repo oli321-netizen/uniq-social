@@ -46,6 +46,7 @@ type VideoRow = {
   size: string;
   status: "pending" | "processing" | "done" | "error";
   progress: number;
+  stage?: string;
   file: File;
   outputs?: Output[];
   durationSec?: number;
@@ -53,13 +54,13 @@ type VideoRow = {
   completedCopies?: number;
 };
 
-export async function pollProcessJob(jobId: string, onProgress?: (progress: number) => void): Promise<{ url: string; filename: string }> {
+export async function pollProcessJob(jobId: string, onProgress?: (progress: number, stage?: string) => void): Promise<{ url: string; filename: string }> {
   for (;;) {
     const res = await fetch(`/api/process/${jobId}`, { cache: "no-store" });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 || res.status === 403) throw new Error(data.error || "Unauthorized");
     if (!res.ok) throw new Error(data.error || "Processing failed");
-    if (typeof data.progress === "number") onProgress?.(data.progress);
+    if (typeof data.progress === "number") onProgress?.(data.progress, data.stage || "");
     if (data.status === "failed") throw new Error(data.error || "Processing failed");
     if (data.status === "done" && data.resultUrl) {
       const file = await fetch(data.resultUrl);
@@ -267,8 +268,16 @@ export default function ProcessView(props: {
               <p className="truncate text-[13px]">{video.name}</p>
               <p className="text-[12px] text-[#8a8ea3]">{video.size}{video.durationSec ? ` · ${clock(video.durationSec)}` : ""}</p>
               {video.status === "processing" && (
-                <div className="mt-1.5 h-px overflow-hidden bg-[#1e2130]">
-                  <div className="h-px bg-[#7c5cff]" style={{ width: `${video.progress}%` }} />
+                <div className="mt-1.5">
+                  <div className="h-1.5 overflow-hidden rounded-full bg-[#1e2130]">
+                    <div className="h-full rounded-full bg-[#7c5cff] transition-all duration-500 ease-out" style={{ width: `${video.progress}%` }} />
+                  </div>
+                  {video.stage && (
+                    <p className="mt-1 flex items-center gap-1.5 text-[11px] text-[#8a8ea3]">
+                      <Loader2 className="h-3 w-3 animate-spin text-[#7c5cff]" />
+                      {video.stage} · {video.progress}%
+                    </p>
+                  )}
                 </div>
               )}
             </div>

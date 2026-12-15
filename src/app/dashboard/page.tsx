@@ -34,6 +34,7 @@ type VideoFile = {
   size: string;
   status: "pending" | "processing" | "done" | "error";
   progress: number;
+  stage?: string;
   outputUrl?: string;
   outputs?: VideoOutput[];
   completedCopies?: number;
@@ -389,7 +390,13 @@ export default function Dashboard() {
           throw new Error(data.error || `Processing failed: ${res.statusText}`);
         }
         if (!data.jobId) throw new Error("Processing did not start");
-        const finished = await pollProcessJob(data.jobId);
+        const finished = await pollProcessJob(data.jobId, (progress, stage) => {
+          setVideos((prev) =>
+            prev.map((v) =>
+              v.id === vid.id ? { ...v, progress, stage: stage || v.stage } : v
+            )
+          );
+        });
         const ext = vid.name.split(".").pop() || "mp4";
         const suffix = copies > 1 ? `_v${copyIndex + 1}` : "";
         const filename = vid.name.replace(`.${ext}`, `_uniq${suffix}.mp4`);
@@ -455,7 +462,7 @@ export default function Dashboard() {
         batchVids.map(async (vid) => {
           setVideos((prev) =>
             prev.map((v) =>
-              v.id === vid.id ? { ...v, status: "processing", progress: 5, chips: v.chips?.length ? v.chips : changeChips(editSettings, metadata) } : v
+              v.id === vid.id ? { ...v, status: "processing", progress: 5, stage: "Starting", chips: v.chips?.length ? v.chips : changeChips(editSettings, metadata) } : v
             )
           );
 

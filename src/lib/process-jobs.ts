@@ -5,6 +5,7 @@ export type ProcessJob = {
   userId: string;
   status: ProcessStatus;
   progress: number;
+  stage: string;
   error: string;
   outputPath: string;
   filename: string;
@@ -19,6 +20,7 @@ export function createProcessJob(id: string, userId: string): ProcessJob {
     userId,
     status: "queued",
     progress: 0,
+    stage: "",
     error: "",
     outputPath: "",
     filename: `uniq_${Date.now()}.mp4`,

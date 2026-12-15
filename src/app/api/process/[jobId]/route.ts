@@ -16,6 +16,7 @@ export async function GET(req: NextRequest, { params }: { params: { jobId: strin
     jobId: job.id,
     status: job.status,
     progress: job.progress,
+    stage: job.stage,
     error: job.error,
     resultUrl: job.status === "done" ? `/api/process/${job.id}/file` : "",
     filename: job.filename,

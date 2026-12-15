@@ -563,7 +563,7 @@ export async function POST(req: NextRequest) {
     createProcessJob(jobId, userId);
     void (async () => {
     try {
-    updateProcessJob(jobId, { status: "processing", progress: 5 });
+    updateProcessJob(jobId, { status: "processing", progress: 5, stage: "Analysing video" });
     // Get video info
     const { stdout: probeOut } = await execAsync(
       `ffprobe -v quiet -print_format json -show_format -show_streams "${inputPath}"`,
@@ -730,6 +730,7 @@ export async function POST(req: NextRequest) {
     }
 
     // === SPEED OPTIMISATION 1: Process segments in PARALLEL (3 at a time) ===
+    updateProcessJob(jobId, { progress: 10, stage: "Splitting & encoding segments" });
     const segFiles: string[] = new Array(segments.length);
 
     await processInBatches(
@@ -769,7 +770,7 @@ export async function POST(req: NextRequest) {
       },
       3 // Process 3 segments concurrently
     );
-    updateProcessJob(jobId, { progress: 45 });
+    updateProcessJob(jobId, { progress: 40, stage: "Joining segments" });
 
     // Concat segments (stream copy — instant)
     const concatPath = path.join(tmpDir, "concat.txt");
@@ -855,6 +856,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Run combined pass (or skip if nothing enabled)
+    updateProcessJob(jobId, { progress: 50, stage: "Applying filters" });
     let combinedPath = outputPath;
     if (postVfParts.length > 0) {
       const combinedOutput = path.join(tmpDir, "output_combined.mp4");
@@ -868,6 +870,7 @@ export async function POST(req: NextRequest) {
     }
 
     // === Anti-detection: Audio noise floor — video copy, only re-encodes audio ===
+    updateProcessJob(jobId, { progress: 55, stage: "Processing audio" });
     let noisePath = combinedPath;
     if (config.audioNoiseFloor) {
       const noiseOutput = path.join(tmpDir, "output_noise.mp4");
@@ -892,6 +895,7 @@ export async function POST(req: NextRequest) {
     // Same filters, same parameters, same bypass — just fewer ffmpeg calls.
     // Picture flash and keyframe zoom stay separate (they need filter_complex).
 
+    updateProcessJob(jobId, { progress: 60, stage: "Upscaling to 4K" });
     const mergedVfParts: string[] = [];
     let mergedAf = "";
     let mergedAudioEncode = "-c:a copy";
@@ -955,6 +959,7 @@ export async function POST(req: NextRequest) {
     let finalOutputPath = mergedPath;
 
     // Picture flash stays separate (uses filter_complex with concat)
+    updateProcessJob(jobId, { progress: 80, stage: "Adding effects" });
     if (picturePath) {
       const flashed = path.join(tmpDir, "output_flash.mp4");
       const frame = await insertPictureFrame(finalOutputPath, picturePath, flashed, crfValue);
@@ -969,6 +974,7 @@ export async function POST(req: NextRequest) {
       if (applied) finalOutputPath = zoomed;
     }
 
+    updateProcessJob(jobId, { progress: 90, stage: "Finalising" });
     // === Strip stream-level encoder tags ===
     // ffmpeg embeds "Lavc... libx264" in the video stream encoder tag which is
     // a dead giveaway of automated processing. Strip it and re-inject clean metadata.
