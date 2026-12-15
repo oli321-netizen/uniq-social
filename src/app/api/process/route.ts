@@ -591,7 +591,7 @@ export async function POST(req: NextRequest) {
     const brightnessDelta = parseFloat(rand(-0.03, 0.03).toFixed(4));
     const contrastDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
     const saturationDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
-    const crfValue = Math.floor(rand(18, 23));
+    const crfValue = Math.floor(rand(15, 19));
     const gopSize = Math.floor(rand(24, 72));
     // Anti-detection: hue shift — ±3° colour rotation alters frame colour hashes
     const hueRotation = config.hueShift ? parseFloat(rand(-3, 3).toFixed(2)) : 0;
