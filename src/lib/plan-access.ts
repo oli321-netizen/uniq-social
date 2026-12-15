@@ -1,6 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { PLAN_DETAILS, type PlanName } from "@/lib/users";
-import { isUnlimitedCreditEmail } from "@/lib/unlimited-credits";
+import { PLAN_DETAILS, userHasUnlimitedCredits, type PlanName } from "@/lib/users";
 
 export const PAID_PLANS = ["starter", "growth", "pro", "business", "agency"] as const;
 
@@ -22,7 +21,7 @@ export async function paidAccess(userId: string): Promise<PaidAccess> {
     const team = await prisma.team.findUnique({ where: { id: user.teamId } });
     teamCredits = team?.credits ?? 0;
   }
-  const unlimited = isUnlimitedCreditEmail(user.email);
+  const unlimited = await userHasUnlimitedCredits(user);
   if (planOpen(user.plan, user.subscriptionStatus)) {
     return { allowed: true, plan: user.plan, label: labelOf(user.plan), credits: user.credits, teamCredits, unlimited };
   }

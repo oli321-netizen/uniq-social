@@ -14,3 +14,8 @@ export function isUnlimitedCreditEmail(email: string | null | undefined, raw?: s
   return list.has(email.trim().toLowerCase());
 }
 
+/** Own address, or the current team owner's address. Pass no owner after the user leaves the team. */
+export function isUnlimitedAccount(email: string | null | undefined, ownerEmail: string | null | undefined, raw?: string): boolean {
+  return isUnlimitedCreditEmail(email, raw) || isUnlimitedCreditEmail(ownerEmail, raw);
+}
+
