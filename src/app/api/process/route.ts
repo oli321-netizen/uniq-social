@@ -984,7 +984,7 @@ export async function POST(req: NextRequest) {
       scaledH = scaledH - (scaledH % 2);
       await execAsync(
         `ffmpeg -y -i "${finalOutputPath}" -vf "scale=${scaledW}:${scaledH}:flags=bicubic" ` +
-          `-r 30 -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -threads 8 -c:a copy ` +
+          `-r 30 -c:v libx264 -profile:v high -preset superfast -crf ${crfValue} -pix_fmt yuv420p -threads 8 -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${upscalePath}"`,
         EXEC_OPTIONS
       );
@@ -993,7 +993,7 @@ export async function POST(req: NextRequest) {
       // Already 4K or larger — just lock to 30fps
       const fpsPath = path.join(tmpDir, "output_30fps.mp4");
       await execAsync(
-        `ffmpeg -y -i "${finalOutputPath}" -r 30 -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -threads 8 -c:a copy ` +
+        `ffmpeg -y -i "${finalOutputPath}" -r 30 -c:v libx264 -profile:v high -preset superfast -crf ${crfValue} -pix_fmt yuv420p -threads 8 -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${fpsPath}"`,
         EXEC_OPTIONS
       );
