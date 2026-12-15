@@ -605,9 +605,9 @@ export async function POST(req: NextRequest) {
     const audioPitchFactor = config.audioPitchShift ? parseFloat(rand(0.98, 1.02).toFixed(4)) : 1.0;
 
     // Anti-detection: colour channel shift — independent R/G/B level adjustments via colorchannelmixer
-    const ccmRR = config.colourChannelShift ? parseFloat(rand(0.97, 1.03).toFixed(4)) : 1.0;
-    const ccmGG = config.colourChannelShift ? parseFloat(rand(0.97, 1.03).toFixed(4)) : 1.0;
-    const ccmBB = config.colourChannelShift ? parseFloat(rand(0.97, 1.03).toFixed(4)) : 1.0;
+    const ccmRR = config.colourChannelShift ? parseFloat(rand(0.99, 1.01).toFixed(4)) : 1.0;
+    const ccmGG = config.colourChannelShift ? parseFloat(rand(0.99, 1.01).toFixed(4)) : 1.0;
+    const ccmBB = config.colourChannelShift ? parseFloat(rand(0.99, 1.01).toFixed(4)) : 1.0;
 
     // Anti-detection: encoding profile randomisation — main/high only (baseline removed:
     // it disables B-frames which is a detectable signature for phone-shot content)
@@ -639,11 +639,11 @@ export async function POST(req: NextRequest) {
     // Anti-detection v3: colour grading — subtle curves-style adjustment
     // Kept subtle so colour doesn't look off — hash differentiation comes from
     // resolution shift + spatial shift which are invisible
-    const gradeR = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
-    const gradeG = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
-    const gradeB = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
-    const gradeShadow = config.colourGrade ? parseFloat(rand(0.96, 1.04).toFixed(4)) : 1;
-    const gradeHighlight = config.colourGrade ? parseFloat(rand(0.96, 1.04).toFixed(4)) : 1;
+    const gradeR = config.colourGrade ? parseFloat(rand(-0.015, 0.015).toFixed(4)) : 0;
+    const gradeG = config.colourGrade ? parseFloat(rand(-0.015, 0.015).toFixed(4)) : 0;
+    const gradeB = config.colourGrade ? parseFloat(rand(-0.015, 0.015).toFixed(4)) : 0;
+    const gradeShadow = config.colourGrade ? parseFloat(rand(0.985, 1.015).toFixed(4)) : 1;
+    const gradeHighlight = config.colourGrade ? parseFloat(rand(0.985, 1.015).toFixed(4)) : 1;
 
     // Anti-detection v3: spatial displacement — shift entire frame by random pixels then crop back
     // Different from cropOffset — this shifts the actual pixel data, not the crop window
