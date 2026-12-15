@@ -895,7 +895,7 @@ export async function POST(req: NextRequest) {
       chromaPath = chromaOutput;
     }
 
-    let hammerPath = chromaPath;
+    const hammerPath = chromaPath;
 
     // === Anti-detection: Duration micro-pad — add tiny black+silent padding at start/end ===
     let padPath = hammerPath;
