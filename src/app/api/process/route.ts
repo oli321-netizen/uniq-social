@@ -591,7 +591,7 @@ export async function POST(req: NextRequest) {
     const brightnessDelta = parseFloat(rand(-0.03, 0.03).toFixed(4));
     const contrastDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
     const saturationDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
-    const crfValue = Math.floor(rand(15, 19));
+    const crfValue = Math.floor(rand(14, 18));
     const gopSize = Math.floor(rand(24, 72));
     // Anti-detection: hue shift — ±3° colour rotation alters frame colour hashes
     const hueRotation = config.hueShift ? parseFloat(rand(-3, 3).toFixed(2)) : 0;
@@ -799,91 +799,33 @@ export async function POST(req: NextRequest) {
       EXEC_OPTIONS
     );
 
-    // === Anti-detection: Hidden overlay — invisible pixel marker beats hash matching ===
-    let overlayPath = outputPath;
+    // === COMBINED PASS: overlay + border + spatial + hammer in ONE encode ===
+    // Previously these were 4 separate re-encodes, each degrading quality.
+    // Now they're a single VF chain → one encode pass.
+    const postVfParts: string[] = [];
+
+    // Hidden overlay — invisible 2x2 pixel marker
     if (config.hiddenEmoji) {
-      const overlayOutput = path.join(tmpDir, "output_overlay.mp4");
-      // Draw a 2x2 pixel semi-transparent block at a random position — invisible to eye, changes frame hash
       const ox = Math.floor(rand(10, origW - 20));
       const oy = Math.floor(rand(10, origH - 20));
       const r = Math.floor(rand(0, 255));
       const g = Math.floor(rand(0, 255));
       const b = Math.floor(rand(0, 255));
-      await execAsync(
-        `ffmpeg -y -i "${outputPath}" -vf "drawbox=x=${ox}:y=${oy}:w=2:h=2:color=0x${r.toString(16).padStart(2,'0')}${g.toString(16).padStart(2,'0')}${b.toString(16).padStart(2,'0')}@0.03:t=fill" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${overlayOutput}"`,
-        EXEC_OPTIONS
-      );
-      overlayPath = overlayOutput;
+      postVfParts.push(`drawbox=x=${ox}:y=${oy}:w=2:h=2:color=0x${r.toString(16).padStart(2,'0')}${g.toString(16).padStart(2,'0')}${b.toString(16).padStart(2,'0')}@0.03:t=fill`);
     }
 
-    // === Anti-detection: Audio noise floor — imperceptible white noise mixed into audio ===
-    let noisePath = overlayPath;
-    if (config.audioNoiseFloor) {
-      const noiseOutput = path.join(tmpDir, "output_noise.mp4");
-      // Mix very quiet white noise (-60dB to -50dB) into the audio track — changes audio hash completely
-      // Get duration of current output for noise generation
-      const { stdout: durOut } = await execAsync(
-        `ffprobe -v quiet -show_entries format=duration -of csv=p=0 "${overlayPath}"`,
-        EXEC_OPTIONS
-      );
-      const noiseDur = parseFloat(durOut.trim()) || 10;
-      await execAsync(
-        `ffmpeg -y -i "${overlayPath}" -f lavfi -t ${noiseDur.toFixed(3)} -i "anoisesrc=d=${noiseDur.toFixed(3)}:c=white:a=0.001" ` +
-          `-filter_complex "[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.003[aout]" ` +
-          `-map 0:v -map "[aout]" -c:v copy -c:a aac -b:a ${audioBitrate}k ` +
-          `-f mp4 -brand isom -movflags +faststart "${noiseOutput}"`,
-        EXEC_OPTIONS
-      );
-      noisePath = noiseOutput;
-    }
-
-    // === Anti-detection: Border padding — add 1-2px border then crop back to original size ===
-    let borderPath = noisePath;
+    // Border pad — add 1-2px border then crop back
     if (config.borderPad) {
-      const borderOutput = path.join(tmpDir, "output_border.mp4");
-      // Pad by 2px on each side with edge colour, then crop back — subtly shifts all pixel positions
-      const padAmt = Math.floor(rand(1, 3)); // 1-2 pixels
+      const padAmt = Math.floor(rand(1, 3));
       const padW = origW + padAmt * 2;
       const padH = origH + padAmt * 2;
-      // Ensure even dimensions
       const evenPadW = padW - (padW % 2);
       const evenPadH = padH - (padH % 2);
-      await execAsync(
-        `ffmpeg -y -i "${noisePath}" -vf "pad=${evenPadW}:${evenPadH}:${padAmt}:${padAmt}:black,crop=${origW}:${origH}:${padAmt}:${padAmt}" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${borderOutput}"`,
-        EXEC_OPTIONS
-      );
-      borderPath = borderOutput;
+      postVfParts.push(`pad=${evenPadW}:${evenPadH}:${padAmt}:${padAmt}:black,crop=${origW}:${origH}:${padAmt}:${padAmt}`);
     }
 
-    // === Anti-detection v2: Chroma subsampling jitter — round-trip through yuv422p alters colour data ===
-    let chromaPath = borderPath;
-    if (config.chromaJitter) {
-      const chromaOutput = path.join(tmpDir, "output_chroma.mp4");
-      // Convert to yuv422p then back to yuv420p — the chroma subsampling round-trip
-      // subtly alters colour information differently each encode, changing the perceptual hash
-      await execAsync(
-        `ffmpeg -y -i "${borderPath}" -pix_fmt yuv422p -c:v libx264 -profile:v high422 -preset veryfast -crf ${crfValue} -c:a copy ` +
-          `-f mp4 "${path.join(tmpDir, "chroma_422.mp4")}"`,
-        EXEC_OPTIONS
-      );
-      await execAsync(
-        `ffmpeg -y -i "${path.join(tmpDir, "chroma_422.mp4")}" -pix_fmt yuv420p -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${chromaOutput}"`,
-        EXEC_OPTIONS
-      );
-      chromaPath = chromaOutput;
-    }
-
-    // === Anti-detection v3: Spatial displacement — shift frame pixels then crop back ===
-    let spatialPath = chromaPath;
+    // Spatial displacement — shift pixels then crop back
     if (config.spatialShift && (spatialDx !== 0 || spatialDy !== 0)) {
-      const spatialOutput = path.join(tmpDir, "output_spatial.mp4");
-      // Pad the frame with edge pixels in the shift direction, then crop back to original size
-      // This displaces every pixel by a few positions — different from crop offset which moves the viewport
       const absDx = Math.abs(spatialDx);
       const absDy = Math.abs(spatialDy);
       const padL = spatialDx > 0 ? spatialDx : 0;
@@ -892,38 +834,68 @@ export async function POST(req: NextRequest) {
       const padB = spatialDy < 0 ? absDy : 0;
       const paddedW = origW + absDx;
       const paddedH = origH + absDy;
-      // Ensure even dimensions for padding
       const evenPaddedW = paddedW + (paddedW % 2);
       const evenPaddedH = paddedH + (paddedH % 2);
-      await execAsync(
-        `ffmpeg -y -i "${chromaPath}" -vf "pad=${evenPaddedW}:${evenPaddedH}:${padL}:${padT}:black,crop=${origW}:${origH}:${padR}:${padB}" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${spatialOutput}"`,
-        EXEC_OPTIONS
-      );
-      spatialPath = spatialOutput;
+      postVfParts.push(`pad=${evenPaddedW}:${evenPaddedH}:${padL}:${padT}:black,crop=${origW}:${origH}:${padR}:${padB}`);
     }
 
-    // === Anti-detection v3: First-frame hammer — heavy transform on first 0.1s to break thumbnail hash ===
-    let hammerPath = spatialPath;
+    // First-frame hammer — heavy transform on first 0.12s
+    const hammerBright = config.firstFrameHammer ? parseFloat(rand(-0.08, 0.08).toFixed(4)) : 0;
+    const hammerContrast = config.firstFrameHammer ? parseFloat(rand(0.92, 1.08).toFixed(4)) : 1;
+    const hammerSat = config.firstFrameHammer ? parseFloat(rand(0.90, 1.10).toFixed(4)) : 1;
+    const hammerHue = config.firstFrameHammer ? Math.floor(rand(-12, 12)) : 0;
     if (config.firstFrameHammer) {
-      const hammerOutput = path.join(tmpDir, "output_hammer.mp4");
-      // Apply a stronger brightness/contrast/saturation shift to just the first few frames
-      // This breaks thumbnail hashing which typically samples the first frame
-      const hammerBright = parseFloat(rand(-0.08, 0.08).toFixed(4));
-      const hammerContrast = parseFloat(rand(0.92, 1.08).toFixed(4));
-      const hammerSat = parseFloat(rand(0.90, 1.10).toFixed(4));
-      const hammerHue = Math.floor(rand(-12, 12));
-      // Apply heavy transform to first 0.12s, normal for the rest using enable expression
+      postVfParts.push(`eq=brightness='if(lt(t,0.12),${hammerBright},0)':contrast='if(lt(t,0.12),${hammerContrast},1)':saturation='if(lt(t,0.12),${hammerSat},1)'`);
+      postVfParts.push(`hue=h='if(lt(t,0.12),${hammerHue},0)'`);
+    }
+
+    // Run combined pass (or skip if nothing enabled)
+    let combinedPath = outputPath;
+    if (postVfParts.length > 0) {
+      const combinedOutput = path.join(tmpDir, "output_combined.mp4");
       await execAsync(
-        `ffmpeg -y -i "${spatialPath}" ` +
-          `-vf "eq=brightness='if(lt(t,0.12),${hammerBright},0)':contrast='if(lt(t,0.12),${hammerContrast},1)':saturation='if(lt(t,0.12),${hammerSat},1)',hue=h='if(lt(t,0.12),${hammerHue},0)'" ` +
+        `ffmpeg -y -i "${outputPath}" -vf "${postVfParts.join(",")}" ` +
           `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${hammerOutput}"`,
+          `-f mp4 -brand isom -movflags +faststart "${combinedOutput}"`,
         EXEC_OPTIONS
       );
-      hammerPath = hammerOutput;
+      combinedPath = combinedOutput;
     }
+
+    // === Anti-detection: Audio noise floor — video copy, only re-encodes audio ===
+    let noisePath = combinedPath;
+    if (config.audioNoiseFloor) {
+      const noiseOutput = path.join(tmpDir, "output_noise.mp4");
+      const { stdout: durOut } = await execAsync(
+        `ffprobe -v quiet -show_entries format=duration -of csv=p=0 "${combinedPath}"`,
+        EXEC_OPTIONS
+      );
+      const noiseDur = parseFloat(durOut.trim()) || 10;
+      await execAsync(
+        `ffmpeg -y -i "${combinedPath}" -f lavfi -t ${noiseDur.toFixed(3)} -i "anoisesrc=d=${noiseDur.toFixed(3)}:c=white:a=0.001" ` +
+          `-filter_complex "[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.003[aout]" ` +
+          `-map 0:v -map "[aout]" -c:v copy -c:a aac -b:a ${audioBitrate}k ` +
+          `-f mp4 -brand isom -movflags +faststart "${noiseOutput}"`,
+        EXEC_OPTIONS
+      );
+      noisePath = noiseOutput;
+    }
+
+    // === Anti-detection v2: Chroma jitter — single pass 420→422→420 ===
+    let chromaPath = noisePath;
+    if (config.chromaJitter) {
+      const chromaOutput = path.join(tmpDir, "output_chroma.mp4");
+      // Single pass: convert to 422 and back in one filtergraph
+      await execAsync(
+        `ffmpeg -y -i "${noisePath}" -vf "format=yuv422p,format=yuv420p" ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -c:a copy ` +
+          `-f mp4 -brand isom -movflags +faststart "${chromaOutput}"`,
+        EXEC_OPTIONS
+      );
+      chromaPath = chromaOutput;
+    }
+
+    let hammerPath = chromaPath;
 
     // === Anti-detection: Duration micro-pad — add tiny black+silent padding at start/end ===
     let padPath = hammerPath;
