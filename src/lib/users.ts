@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { prisma } from "./prisma";
-import { isUnlimitedCreditEmail } from "./unlimited-credits";
+import { isUnlimitedAccount } from "./unlimited-credits";
 
 export type PlanName = "free" | "starter" | "growth" | "pro" | "business" | "agency";
 
@@ -90,10 +90,19 @@ export async function verifyPassword(user: { password: string }, password: strin
 
 export type CreditSource = "user" | "team" | "unlimited";
 
+export async function userHasUnlimitedCredits(user: { email: string | null; teamId: string | null }): Promise<boolean> {
+  if (!user.teamId) return isUnlimitedAccount(user.email, null);
+  const team = await prisma.team.findUnique({ where: { id: user.teamId }, select: { ownerId: true } });
+  const owner = team?.ownerId
+    ? await prisma.user.findUnique({ where: { id: team.ownerId }, select: { email: true } })
+    : null;
+  return isUnlimitedAccount(user.email, owner?.email);
+}
+
 export async function deductCredits(userId: string, amount: number): Promise<CreditSource | null> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return null;
-  if (isUnlimitedCreditEmail(user.email)) return "unlimited";
+  if (await userHasUnlimitedCredits(user)) return "unlimited";
 
   // Try user's own credits first
   if (user.credits >= amount) {
@@ -134,7 +143,7 @@ export async function spendCredits(userId: string, amount: number): Promise<Cred
   if (amount <= 0) return "user";
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, teamId: true } });
   if (!user) return null;
-  if (isUnlimitedCreditEmail(user.email)) return "unlimited";
+  if (await userHasUnlimitedCredits(user)) return "unlimited";
   const spent = await prisma.user.updateMany({
     where: { id: userId, credits: { gte: amount } },
     data: { credits: { decrement: amount } },

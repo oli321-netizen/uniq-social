@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { isUnlimitedCreditEmail } from "@/lib/unlimited-credits";
+import { userHasUnlimitedCredits } from "@/lib/users";
 
 export type NotifyKind = "batch_finished" | "approval_needed" | "post_due" | "credits_low" | "winner_found";
 
@@ -50,8 +50,8 @@ async function maybeEmail(userId: string, title: string, body: string, href: str
 }
 
 export async function scanCredits(userId: string) {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { credits: true, email: true } });
-  if (!user || user.credits >= 10 || isUnlimitedCreditEmail(user.email)) return;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { credits: true, email: true, teamId: true } });
+  if (!user || user.credits >= 10 || (await userHasUnlimitedCredits(user))) return;
   await notifyUser(userId, {
     kind: "credits_low",
     title: "Credits are low",

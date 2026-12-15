@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { getCredits, getUserPlan } from "@/lib/users";
-import { isUnlimitedCreditEmail } from "@/lib/unlimited-credits";
+import { getCredits, getUserPlan, userHasUnlimitedCredits } from "@/lib/users";
 import { prisma } from "@/lib/prisma";
 
 export async function GET() {
@@ -29,6 +28,6 @@ export async function GET() {
     teamCredits,
     plan: await getUserPlan(userId),
     teamRole: user?.teamRole || null,
-    unlimited: isUnlimitedCreditEmail(user?.email),
+    unlimited: user ? await userHasUnlimitedCredits(user) : false,
   });
 }
