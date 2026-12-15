@@ -14,9 +14,14 @@ export const authOptions: NextAuthOptions = {
         if (!credentials?.email || !credentials?.password) return null;
 
         const user = await getUserByEmail(credentials.email);
-        if (!user) return null;
+        if (!user || !user.password) return null;
 
-        const valid = await verifyPassword(user, credentials.password);
+        let valid = false;
+        try {
+          valid = await verifyPassword(user, credentials.password);
+        } catch {
+          return null;
+        }
         if (!valid) return null;
 
         return {

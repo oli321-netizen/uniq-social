@@ -4,6 +4,7 @@ import { getToken } from "next-auth/jwt";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendTeamInviteEmail } from "@/lib/email";
+import { emailsMatch } from "@/lib/invite-signup";
 
 async function getUserId(req: NextRequest): Promise<string | null> {
   const session = await getServerSession(authOptions);
@@ -197,12 +198,19 @@ async function resendInvite(userId: string, body: { inviteId?: string }) {
 async function acceptInvite(userId: string, body: { inviteId?: string }) {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
-  if (user.teamId) return NextResponse.json({ error: "You are already on a team. Leave first." }, { status: 400 });
 
-  const invite = await prisma.teamInvite.findFirst({
-    where: { id: body.inviteId, email: user.email, status: "pending" },
-  });
-  if (!invite) return NextResponse.json({ error: "Invite not found or expired" }, { status: 404 });
+  const invite = body.inviteId ? await prisma.teamInvite.findUnique({ where: { id: body.inviteId } }) : null;
+  if (!invite || !emailsMatch(invite.email, user.email)) {
+    return NextResponse.json({ error: "Invite not found or expired" }, { status: 404 });
+  }
+  if (user.teamId === invite.teamId) {
+    if (invite.status === "pending") {
+      await prisma.teamInvite.update({ where: { id: invite.id }, data: { status: "accepted" } });
+    }
+    return NextResponse.json({ success: true });
+  }
+  if (user.teamId) return NextResponse.json({ error: "You are already on a team. Leave first." }, { status: 400 });
+  if (invite.status !== "pending") return NextResponse.json({ error: "Invite not found or expired" }, { status: 404 });
 
   await prisma.$transaction([
     prisma.teamInvite.update({
@@ -211,7 +219,11 @@ async function acceptInvite(userId: string, body: { inviteId?: string }) {
     }),
     prisma.user.update({
       where: { id: userId },
-      data: { teamId: invite.teamId, teamRole: "member" },
+      data: {
+        teamId: invite.teamId,
+        teamRole: "member",
+        ...(invite.credits > 0 ? { credits: { increment: invite.credits } } : {}),
+      },
     }),
   ]);
 
