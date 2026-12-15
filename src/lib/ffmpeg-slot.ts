@@ -1,4 +1,4 @@
-const MAX = 2;
+const MAX = 3;
 let active = 0;
 const waiting: Array<() => void> = [];
 

@@ -63,10 +63,10 @@ export async function pollProcessJob(jobId: string, onProgress?: (progress: numb
     if (typeof data.progress === "number") onProgress?.(data.progress, data.stage || "");
     if (data.status === "failed") throw new Error(data.error || "Processing failed");
     if (data.status === "done" && data.resultUrl) {
-      const file = await fetch(data.resultUrl);
-      if (!file.ok) throw new Error("Could not download the finished video");
-      const blob = new Blob([await file.arrayBuffer()], { type: "video/mp4" });
-      return { url: URL.createObjectURL(blob), filename: data.filename || "uniq.mp4" };
+      // Return the server URL directly instead of downloading the blob into memory.
+      // This prevents browser OOM when processing many 4K videos — blobs are only
+      // fetched on-demand when the user downloads.
+      return { url: data.resultUrl, filename: data.filename || "uniq.mp4" };
     }
     await new Promise((resolve) => setTimeout(resolve, 2500));
   }

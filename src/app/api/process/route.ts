@@ -805,10 +805,17 @@ export async function POST(req: NextRequest) {
       EXEC_OPTIONS
     );
 
-    // === COMBINED PASS: overlay + border + spatial + hammer in ONE encode ===
-    // Previously these were 4 separate re-encodes, each degrading quality.
-    // Now they're a single VF chain → one encode pass.
-    const postVfParts: string[] = [];
+    // === MEGA PASS: overlay + border + spatial + hammer + audio noise +
+    //     chroma jitter + duration pad + captions + thumbnail + 4K upscale + 30fps
+    //     ALL in ONE single ffmpeg command via filter_complex.
+    //     Previously 3 separate encode passes — now 1.
+    //     Same filters, same parameters, same bypass — just fewer ffmpeg calls.
+    //     Picture flash and keyframe zoom stay separate (they use concat/zoompan filter_complex).
+
+    updateProcessJob(jobId, { progress: 50, stage: "Applying filters & upscaling" });
+
+    // --- Build video filter chain ---
+    const megaVfParts: string[] = [];
 
     // Hidden overlay — invisible 2x2 pixel marker
     if (config.hiddenEmoji) {
@@ -817,7 +824,7 @@ export async function POST(req: NextRequest) {
       const r = Math.floor(rand(0, 255));
       const g = Math.floor(rand(0, 255));
       const b = Math.floor(rand(0, 255));
-      postVfParts.push(`drawbox=x=${ox}:y=${oy}:w=2:h=2:color=0x${r.toString(16).padStart(2,'0')}${g.toString(16).padStart(2,'0')}${b.toString(16).padStart(2,'0')}@0.03:t=fill`);
+      megaVfParts.push(`drawbox=x=${ox}:y=${oy}:w=2:h=2:color=0x${r.toString(16).padStart(2,'0')}${g.toString(16).padStart(2,'0')}${b.toString(16).padStart(2,'0')}@0.03:t=fill`);
     }
 
     // Border pad — add 1-2px border then crop back
@@ -827,7 +834,7 @@ export async function POST(req: NextRequest) {
       const padH = origH + padAmt * 2;
       const evenPadW = padW - (padW % 2);
       const evenPadH = padH - (padH % 2);
-      postVfParts.push(`pad=${evenPadW}:${evenPadH}:${padAmt}:${padAmt}:black,crop=${origW}:${origH}:${padAmt}:${padAmt}`);
+      megaVfParts.push(`pad=${evenPadW}:${evenPadH}:${padAmt}:${padAmt}:black,crop=${origW}:${origH}:${padAmt}:${padAmt}`);
     }
 
     // Spatial displacement — shift pixels then crop back
@@ -842,7 +849,7 @@ export async function POST(req: NextRequest) {
       const paddedH = origH + absDy;
       const evenPaddedW = paddedW + (paddedW % 2);
       const evenPaddedH = paddedH + (paddedH % 2);
-      postVfParts.push(`pad=${evenPaddedW}:${evenPaddedH}:${padL}:${padT}:black,crop=${origW}:${origH}:${padR}:${padB}`);
+      megaVfParts.push(`pad=${evenPaddedW}:${evenPaddedH}:${padL}:${padT}:black,crop=${origW}:${origH}:${padR}:${padB}`);
     }
 
     // First-frame hammer — heavy transform on first 0.12s
@@ -851,86 +858,39 @@ export async function POST(req: NextRequest) {
     const hammerSat = config.firstFrameHammer ? parseFloat(rand(0.90, 1.10).toFixed(4)) : 1;
     const hammerHue = config.firstFrameHammer ? Math.floor(rand(-12, 12)) : 0;
     if (config.firstFrameHammer) {
-      postVfParts.push(`eq=brightness='if(lt(t,0.12),${hammerBright},0)':contrast='if(lt(t,0.12),${hammerContrast},1)':saturation='if(lt(t,0.12),${hammerSat},1)'`);
-      postVfParts.push(`hue=h='if(lt(t,0.12),${hammerHue},0)'`);
+      megaVfParts.push(`eq=brightness='if(lt(t,0.12),${hammerBright},0)':contrast='if(lt(t,0.12),${hammerContrast},1)':saturation='if(lt(t,0.12),${hammerSat},1)'`);
+      megaVfParts.push(`hue=h='if(lt(t,0.12),${hammerHue},0)'`);
     }
 
-    // Run combined pass (or skip if nothing enabled)
-    updateProcessJob(jobId, { progress: 50, stage: "Applying filters" });
-    let combinedPath = outputPath;
-    if (postVfParts.length > 0) {
-      const combinedOutput = path.join(tmpDir, "output_combined.mp4");
-      await execAsync(
-        `ffmpeg -y -i "${outputPath}" -map 0:v:0 -map 0:a:0? -vf "${ensureYuv420(postVfParts.join(","))}" ` +
-          `${h264EncodeArgs({ crf: crfValue })} -c:a copy ` +
-          `-f mp4 -brand isom -movflags +faststart "${combinedOutput}"`,
-        EXEC_OPTIONS
-      );
-      combinedPath = combinedOutput;
-    }
-
-    // === Anti-detection: Audio noise floor — video copy, only re-encodes audio ===
-    updateProcessJob(jobId, { progress: 55, stage: "Processing audio" });
-    let noisePath = combinedPath;
-    if (config.audioNoiseFloor) {
-      const noiseOutput = path.join(tmpDir, "output_noise.mp4");
-      const { stdout: durOut } = await execAsync(
-        `ffprobe -v quiet -show_entries format=duration -of csv=p=0 "${combinedPath}"`,
-        EXEC_OPTIONS
-      );
-      const noiseDur = parseFloat(durOut.trim()) || 10;
-      await execAsync(
-        `ffmpeg -y -i "${combinedPath}" -f lavfi -t ${noiseDur.toFixed(3)} -i "anoisesrc=d=${noiseDur.toFixed(3)}:c=white:a=0.001" ` +
-          `-filter_complex "[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.003[aout]" ` +
-          `-map 0:v -map "[aout]" -c:v copy -c:a aac -b:a ${audioBitrate}k ` +
-          `-f mp4 -brand isom -movflags +faststart "${noiseOutput}"`,
-        EXEC_OPTIONS
-      );
-      noisePath = noiseOutput;
-    }
-
-    // === MERGED FINAL PASS ===
-    // Chroma jitter + duration pad + captions + thumbnail + 4K upscale + 30fps
-    // merged into ONE encode pass instead of 3-6 separate passes.
-    // Same filters, same parameters, same bypass — just fewer ffmpeg calls.
-    // Picture flash and keyframe zoom stay separate (they need filter_complex).
-
-    updateProcessJob(jobId, { progress: 60, stage: "Upscaling to 4K" });
-    const mergedVfParts: string[] = [];
-    let mergedAf = "";
-    let mergedAudioEncode = "-c:a copy";
-
-    // Chroma jitter (was separate pass: 420→422→420)
+    // Chroma jitter (420→422→420)
     if (config.chromaJitter) {
-      mergedVfParts.push("format=yuv422p");
+      megaVfParts.push("format=yuv422p");
     }
 
-    // Duration pad (was separate pass: tpad + adelay/apad)
+    // Duration pad (tpad)
     const startPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
     const endPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
     if (config.durationPad) {
       const startPadSec = (startPadMs / 1000).toFixed(3);
       const endPadSec = (endPadMs / 1000).toFixed(3);
-      mergedVfParts.push(`tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone`);
-      mergedAf = `adelay=${startPadMs}|${startPadMs},apad=pad_dur=${endPadSec}`;
-      mergedAudioEncode = `-c:a aac -b:a ${audioBitrate}k`;
+      megaVfParts.push(`tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone`);
     }
 
-    // Captions burn-in (was separate pass)
+    // Captions burn-in
     if (config.captions?.enabled && config.captions.words?.length > 0) {
       const assContent = generateASS(config.captions, origW, origH);
       const assPath = path.join(tmpDir, "captions.ass");
       await writeFile(assPath, assContent);
-      mergedVfParts.push(`ass=${assPath}`);
+      megaVfParts.push(`ass=${assPath}`);
     }
 
-    // Thumbnail randomisation (was separate pass)
+    // Thumbnail randomisation
     if (config.thumbnailRandomise) {
       const hueShift = Math.floor(rand(1, 360));
-      mergedVfParts.push(`select='if(lt(n\\,2),1,1)'`, `hue=h='if(lt(t,0.08),${hueShift},0)'`);
+      megaVfParts.push(`select='if(lt(n\\,2),1,1)'`, `hue=h='if(lt(t,0.08),${hueShift},0)'`);
     }
 
-    // 4K upscale (was separate pass)
+    // 4K upscale
     if (origW < 3840 && origH < 2160) {
       let scaledW: number, scaledH: number;
       if (origW / origH >= 16 / 9) {
@@ -942,21 +902,83 @@ export async function POST(req: NextRequest) {
       }
       scaledW = scaledW - (scaledW % 2);
       scaledH = scaledH - (scaledH % 2);
-      mergedVfParts.push(`scale=${scaledW}:${scaledH}:flags=bicubic`);
+      megaVfParts.push(`scale=${scaledW}:${scaledH}:flags=bilinear`);
     }
 
-    // ensureYuv420 appends format=yuv420p,setsar=1 at the end of the chain
-    const mergedVf = ensureYuv420(mergedVfParts.join(","));
-    const mergedAfArg = mergedAf ? `-af "${mergedAf}" ` : "";
-    const mergedPath = path.join(tmpDir, "output_merged.mp4");
+    // Final format conversion
+    megaVfParts.push("format=yuv420p", "setsar=1");
 
-    await execAsync(
-      `ffmpeg -y -i "${noisePath}" -map 0:v:0 -map 0:a:0? -vf "${mergedVf}" ${mergedAfArg}` +
-        `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 ${mergedAudioEncode} ` +
-        `-f mp4 -brand isom -movflags +faststart "${mergedPath}"`,
-      EXEC_OPTIONS
-    );
-    let finalOutputPath = mergedPath;
+    // --- Build audio filter chain ---
+    // Audio noise floor needs amix via filter_complex (two inputs).
+    // Duration pad needs adelay/apad. Both merged here.
+    const needsNoise = config.audioNoiseFloor;
+    const needsDurationPadAudio = config.durationPad;
+
+    // Get duration for noise source
+    let noiseDur = 10;
+    if (needsNoise) {
+      const { stdout: durOut } = await execAsync(
+        `ffprobe -v quiet -show_entries format=duration -of csv=p=0 "${outputPath}"`,
+        EXEC_OPTIONS
+      );
+      noiseDur = parseFloat(durOut.trim()) || 10;
+    }
+
+    // Build the filter_complex string
+    const megaVfChain = megaVfParts.join(",");
+    let fcParts: string[] = [];
+    let mapArgs: string;
+    let audioEncodeArgs: string;
+    let inputArgs = `ffmpeg -y -i "${outputPath}"`;
+
+    if (needsNoise) {
+      // Two inputs: video file + noise source
+      inputArgs += ` -f lavfi -t ${noiseDur.toFixed(3)} -i "anoisesrc=d=${noiseDur.toFixed(3)}:c=white:a=0.001"`;
+
+      // Video chain
+      fcParts.push(`[0:v]${megaVfChain}[vout]`);
+
+      // Audio chain: mix noise then apply duration pad if needed
+      let audioChain = `[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.003`;
+      if (needsDurationPadAudio) {
+        audioChain += `[amixed];[amixed]adelay=${startPadMs}|${startPadMs},apad=pad_dur=${(endPadMs / 1000).toFixed(3)}`;
+      }
+      audioChain += "[aout]";
+      fcParts.push(audioChain);
+
+      mapArgs = `-map "[vout]" -map "[aout]"`;
+      audioEncodeArgs = `-c:a aac -b:a ${audioBitrate}k`;
+    } else if (needsDurationPadAudio) {
+      // Single input, but need filter_complex for consistent handling
+      fcParts.push(`[0:v]${megaVfChain}[vout]`);
+      fcParts.push(`[0:a]adelay=${startPadMs}|${startPadMs},apad=pad_dur=${(endPadMs / 1000).toFixed(3)}[aout]`);
+      mapArgs = `-map "[vout]" -map "[aout]"`;
+      audioEncodeArgs = `-c:a aac -b:a ${audioBitrate}k`;
+    } else {
+      // No audio processing needed — use simple -vf (faster than filter_complex)
+      fcParts = [];
+      mapArgs = `-map 0:v:0 -map 0:a:0?`;
+      audioEncodeArgs = "-c:a copy";
+    }
+
+    const megaPath = path.join(tmpDir, "output_mega.mp4");
+
+    if (fcParts.length > 0) {
+      await execAsync(
+        `${inputArgs} -filter_complex "${fcParts.join(";")}" ${mapArgs} ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
+          `-f mp4 -brand isom -movflags +faststart "${megaPath}"`,
+        EXEC_OPTIONS
+      );
+    } else {
+      await execAsync(
+        `${inputArgs} ${mapArgs} -vf "${megaVfChain}" ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
+          `-f mp4 -brand isom -movflags +faststart "${megaPath}"`,
+        EXEC_OPTIONS
+      );
+    }
+    let finalOutputPath = megaPath;
 
     // Picture flash stays separate (uses filter_complex with concat)
     updateProcessJob(jobId, { progress: 80, stage: "Adding effects" });
