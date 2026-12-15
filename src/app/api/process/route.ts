@@ -588,9 +588,9 @@ export async function POST(req: NextRequest) {
     // Anti-detection: speed shift — 0.5-1.5% tempo change breaks frame timing fingerprints
     const speedFactor = config.speedShift ? parseFloat(rand(0.985, 1.015).toFixed(4)) : 1.0;
     // Stronger colour shifts — enough to change perceptual hash but not visible
-    const brightnessDelta = parseFloat(rand(-0.03, 0.03).toFixed(4));
-    const contrastDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
-    const saturationDelta = parseFloat(rand(0.96, 1.04).toFixed(4));
+    const brightnessDelta = parseFloat(rand(-0.05, 0.05).toFixed(4));
+    const contrastDelta = parseFloat(rand(0.95, 1.05).toFixed(4));
+    const saturationDelta = parseFloat(rand(0.94, 1.06).toFixed(4));
     const crfValue = Math.floor(rand(18, 23));
     const gopSize = Math.floor(rand(24, 72));
     // Anti-detection: hue shift — ±3° colour rotation alters frame colour hashes
@@ -630,23 +630,25 @@ export async function POST(req: NextRequest) {
     // Anti-detection v2: noise seed — unique random seed per copy so grain pattern is never repeated
     const noiseSeedVal = config.noiseSeed ? Math.floor(rand(1, 999999)) : 0;
 
-    // Anti-detection v3: resolution micro-shift — change dimensions by ±2-6px then scale back
+    // Anti-detection v3: resolution micro-shift — change dimensions by ±4-14px then scale back
     // Forces full pixel re-interpolation, completely changes perceptual hash
-    const resShiftX = config.resolutionShift ? Math.floor(rand(2, 6)) * (Math.random() > 0.5 ? 1 : -1) : 0;
-    const resShiftY = config.resolutionShift ? Math.floor(rand(2, 6)) * (Math.random() > 0.5 ? 1 : -1) : 0;
+    // Wide range ensures each copy lands at a different intermediate resolution
+    const resShiftX = config.resolutionShift ? Math.floor(rand(4, 14)) * (Math.random() > 0.5 ? 1 : -1) : 0;
+    const resShiftY = config.resolutionShift ? Math.floor(rand(4, 14)) * (Math.random() > 0.5 ? 1 : -1) : 0;
 
     // Anti-detection v3: colour grading — curves-style adjustment (shadows warmer, highlights cooler)
-    // Much more effective than flat hue shift at changing perceptual hash
-    const gradeR = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
-    const gradeG = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
-    const gradeB = config.colourGrade ? parseFloat(rand(-0.04, 0.04).toFixed(4)) : 0;
-    const gradeShadow = config.colourGrade ? parseFloat(rand(0.95, 1.05).toFixed(4)) : 1;
-    const gradeHighlight = config.colourGrade ? parseFloat(rand(0.95, 1.05).toFixed(4)) : 1;
+    // Wide range so each copy has a noticeably different colour signature
+    const gradeR = config.colourGrade ? parseFloat(rand(-0.08, 0.08).toFixed(4)) : 0;
+    const gradeG = config.colourGrade ? parseFloat(rand(-0.08, 0.08).toFixed(4)) : 0;
+    const gradeB = config.colourGrade ? parseFloat(rand(-0.08, 0.08).toFixed(4)) : 0;
+    const gradeShadow = config.colourGrade ? parseFloat(rand(0.90, 1.10).toFixed(4)) : 1;
+    const gradeHighlight = config.colourGrade ? parseFloat(rand(0.90, 1.10).toFixed(4)) : 1;
 
     // Anti-detection v3: spatial displacement — shift entire frame by random pixels then crop back
     // Different from cropOffset — this shifts the actual pixel data, not the crop window
-    const spatialDx = config.spatialShift ? Math.floor(rand(2, 8)) * (Math.random() > 0.5 ? 1 : -1) : 0;
-    const spatialDy = config.spatialShift ? Math.floor(rand(2, 8)) * (Math.random() > 0.5 ? 1 : -1) : 0;
+    // Wide range ensures copies differ significantly from each other
+    const spatialDx = config.spatialShift ? Math.floor(rand(4, 16)) * (Math.random() > 0.5 ? 1 : -1) : 0;
+    const spatialDy = config.spatialShift ? Math.floor(rand(4, 16)) * (Math.random() > 0.5 ? 1 : -1) : 0;
 
     // Random parameters
     const startTrim = parseFloat(rand(config.trimMin, config.trimMax).toFixed(3));
@@ -907,10 +909,10 @@ export async function POST(req: NextRequest) {
       const hammerOutput = path.join(tmpDir, "output_hammer.mp4");
       // Apply a stronger brightness/contrast/saturation shift to just the first few frames
       // This breaks thumbnail hashing which typically samples the first frame
-      const hammerBright = parseFloat(rand(-0.06, 0.06).toFixed(4));
-      const hammerContrast = parseFloat(rand(0.94, 1.06).toFixed(4));
-      const hammerSat = parseFloat(rand(0.92, 1.08).toFixed(4));
-      const hammerHue = Math.floor(rand(-8, 8));
+      const hammerBright = parseFloat(rand(-0.12, 0.12).toFixed(4));
+      const hammerContrast = parseFloat(rand(0.88, 1.12).toFixed(4));
+      const hammerSat = parseFloat(rand(0.85, 1.15).toFixed(4));
+      const hammerHue = Math.floor(rand(-20, 20));
       // Apply heavy transform to first 0.12s, normal for the rest using enable expression
       await execAsync(
         `ffmpeg -y -i "${spatialPath}" ` +
