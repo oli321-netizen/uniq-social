@@ -964,15 +964,15 @@ export async function POST(req: NextRequest) {
       if (applied) finalOutputPath = zoomed;
     }
 
-    // === 4K upscale — scale to 3840×2160 using lanczos for sharpness ===
-    // Platforms re-compress uploads; starting from 4K preserves more detail.
-    // Only upscales if source is smaller than 4K. Single encode pass.
+    // === 4K upscale + 30fps lock ===
+    // Upscales to 4K (3840px on longest side) using lanczos for sharpness,
+    // and locks output to exactly 30fps. Platforms re-compress uploads;
+    // starting from 4K means more detail survives.
     const upscalePath = path.join(tmpDir, "output_4k.mp4");
     if (origW < 3840 && origH < 2160) {
       // Calculate 4K dimensions preserving aspect ratio, ensure even
       let scaledW: number, scaledH: number;
       if (origW / origH >= 16 / 9) {
-        // Landscape or square-ish
         scaledW = 3840;
         scaledH = Math.round((3840 / origW) * origH);
       } else {
@@ -980,16 +980,24 @@ export async function POST(req: NextRequest) {
         scaledH = 3840;
         scaledW = Math.round((3840 / origH) * origW);
       }
-      // Ensure even dimensions
       scaledW = scaledW - (scaledW % 2);
       scaledH = scaledH - (scaledH % 2);
       await execAsync(
         `ffmpeg -y -i "${finalOutputPath}" -vf "scale=${scaledW}:${scaledH}:flags=lanczos" ` +
-          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-r 30 -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${upscalePath}"`,
         EXEC_OPTIONS
       );
       finalOutputPath = upscalePath;
+    } else {
+      // Already 4K or larger — just lock to 30fps
+      const fpsPath = path.join(tmpDir, "output_30fps.mp4");
+      await execAsync(
+        `ffmpeg -y -i "${finalOutputPath}" -r 30 -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-f mp4 -brand isom -movflags +faststart "${fpsPath}"`,
+        EXEC_OPTIONS
+      );
+      finalOutputPath = fpsPath;
     }
 
     // === Strip stream-level encoder tags ===
