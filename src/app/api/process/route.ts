@@ -935,7 +935,7 @@ export async function POST(req: NextRequest) {
       const startPadSec = (startPadMs / 1000).toFixed(3);
       const endPadSec = (endPadMs / 1000).toFixed(3);
       await execAsync(
-        `ffmpeg -y -i "${borderPath}" -vf "tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone" ` +
+        `ffmpeg -y -i "${hammerPath}" -vf "tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone" ` +
           `-af "adelay=${startPadMs}|${startPadMs},apad=pad_dur=${endPadSec}" ` +
           `-c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a aac -b:a ${audioBitrate}k ` +
           `-f mp4 -brand isom -movflags +faststart "${padOutput}"`,
