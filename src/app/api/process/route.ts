@@ -964,6 +964,34 @@ export async function POST(req: NextRequest) {
       if (applied) finalOutputPath = zoomed;
     }
 
+    // === 4K upscale — scale to 3840×2160 using lanczos for sharpness ===
+    // Platforms re-compress uploads; starting from 4K preserves more detail.
+    // Only upscales if source is smaller than 4K. Single encode pass.
+    const upscalePath = path.join(tmpDir, "output_4k.mp4");
+    if (origW < 3840 && origH < 2160) {
+      // Calculate 4K dimensions preserving aspect ratio, ensure even
+      let scaledW: number, scaledH: number;
+      if (origW / origH >= 16 / 9) {
+        // Landscape or square-ish
+        scaledW = 3840;
+        scaledH = Math.round((3840 / origW) * origH);
+      } else {
+        // Portrait (most common for reels)
+        scaledH = 3840;
+        scaledW = Math.round((3840 / origH) * origW);
+      }
+      // Ensure even dimensions
+      scaledW = scaledW - (scaledW % 2);
+      scaledH = scaledH - (scaledH % 2);
+      await execAsync(
+        `ffmpeg -y -i "${finalOutputPath}" -vf "scale=${scaledW}:${scaledH}:flags=lanczos" ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-f mp4 -brand isom -movflags +faststart "${upscalePath}"`,
+        EXEC_OPTIONS
+      );
+      finalOutputPath = upscalePath;
+    }
+
     // === Strip stream-level encoder tags ===
     // ffmpeg embeds "Lavc... libx264" in the video stream encoder tag which is
     // a dead giveaway of automated processing. Strip it and re-inject clean metadata.
