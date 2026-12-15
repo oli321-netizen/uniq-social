@@ -268,7 +268,7 @@ async function insertPictureFrame(videoPath: string, imagePath: string, outputPa
   const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
   await execAsync(
     `ffmpeg -y -i "${videoPath}" -i "${imagePath}" -filter_complex "${graph}" -map "[v]" ${audioMap} ` +
-      `-c:v libx264 -profile:v high -preset ultrafast -tune zerolatency -crf ${crf} -pix_fmt ${pix} -movflags +faststart "${outputPath}"`,
+      `-c:v libx264 -profile:v high -preset veryfast -tune zerolatency -crf ${crf} -pix_fmt ${pix} -movflags +faststart "${outputPath}"`,
     EXEC_OPTIONS
   );
   return frame;
@@ -296,7 +296,7 @@ async function applyPunchZooms(videoPath: string, outputPath: string, crf: numbe
   const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
   await execAsync(
     `ffmpeg -y -i "${videoPath}" -filter_complex_script "${graphPath}" -map "[v]" ${audioMap} ` +
-      `-c:v libx264 -profile:v high -preset ultrafast -tune zerolatency -crf ${crf} -pix_fmt yuv420p -movflags +faststart "${outputPath}"`,
+      `-c:v libx264 -profile:v high -preset veryfast -tune zerolatency -crf ${crf} -pix_fmt yuv420p -movflags +faststart "${outputPath}"`,
     EXEC_OPTIONS
   );
   console.info(
@@ -730,7 +730,7 @@ export async function POST(req: NextRequest) {
         const actualStart = startTrim + segStart;
         const segDur = segEnd - segStart;
 
-        // === SPEED OPTIMISATION 2: Use ultrafast preset with randomised CRF/GOP ===
+        // === SPEED OPTIMISATION 2: Use veryfast preset (not ultrafast — ultrafast disables CABAC/B-frames, making profile effectively Constrained Baseline) with randomised CRF/GOP ===
         const speedVf = speedFactor !== 1.0 ? `,setpts=${(1 / speedFactor).toFixed(6)}*PTS` : "";
 
         // Build audio filter chain
@@ -757,7 +757,7 @@ export async function POST(req: NextRequest) {
 
         await execAsync(
           `ffmpeg -y -ss ${actualStart} -i "${inputPath}" -t ${segDur} ` +
-            `-vf "${vf}${speedVf}" ${afArg}-c:v libx264 -profile:v ${h264Profile} -preset ultrafast -crf ${crfValue} -g ${segGop} ` +
+            `-vf "${vf}${speedVf}" ${afArg}-c:v libx264 -profile:v ${h264Profile} -preset veryfast -crf ${crfValue} -g ${segGop} ` +
             `${profileArg}${fpsArg}-c:a aac -b:a ${audioBitrate}k -pix_fmt yuv420p -threads 2 "${segPath}"`,
           EXEC_OPTIONS
         );
@@ -811,7 +811,7 @@ export async function POST(req: NextRequest) {
       const b = Math.floor(rand(0, 255));
       await execAsync(
         `ffmpeg -y -i "${outputPath}" -vf "drawbox=x=${ox}:y=${oy}:w=2:h=2:color=0x${r.toString(16).padStart(2,'0')}${g.toString(16).padStart(2,'0')}${b.toString(16).padStart(2,'0')}@0.03:t=fill" ` +
-          `-c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${overlayOutput}"`,
         EXEC_OPTIONS
       );
@@ -852,7 +852,7 @@ export async function POST(req: NextRequest) {
       const evenPadH = padH - (padH % 2);
       await execAsync(
         `ffmpeg -y -i "${noisePath}" -vf "pad=${evenPadW}:${evenPadH}:${padAmt}:${padAmt}:black,crop=${origW}:${origH}:${padAmt}:${padAmt}" ` +
-          `-c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${borderOutput}"`,
         EXEC_OPTIONS
       );
@@ -866,12 +866,12 @@ export async function POST(req: NextRequest) {
       // Convert to yuv422p then back to yuv420p — the chroma subsampling round-trip
       // subtly alters colour information differently each encode, changing the perceptual hash
       await execAsync(
-        `ffmpeg -y -i "${borderPath}" -pix_fmt yuv422p -c:v libx264 -profile:v high422 -preset ultrafast -crf ${crfValue} -c:a copy ` +
+        `ffmpeg -y -i "${borderPath}" -pix_fmt yuv422p -c:v libx264 -profile:v high422 -preset veryfast -crf ${crfValue} -c:a copy ` +
           `-f mp4 "${path.join(tmpDir, "chroma_422.mp4")}"`,
         EXEC_OPTIONS
       );
       await execAsync(
-        `ffmpeg -y -i "${path.join(tmpDir, "chroma_422.mp4")}" -pix_fmt yuv420p -c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -c:a copy ` +
+        `ffmpeg -y -i "${path.join(tmpDir, "chroma_422.mp4")}" -pix_fmt yuv420p -c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${chromaOutput}"`,
         EXEC_OPTIONS
       );
@@ -897,7 +897,7 @@ export async function POST(req: NextRequest) {
       const evenPaddedH = paddedH + (paddedH % 2);
       await execAsync(
         `ffmpeg -y -i "${chromaPath}" -vf "pad=${evenPaddedW}:${evenPaddedH}:${padL}:${padT}:black,crop=${origW}:${origH}:${padR}:${padB}" ` +
-          `-c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${spatialOutput}"`,
         EXEC_OPTIONS
       );
@@ -918,7 +918,7 @@ export async function POST(req: NextRequest) {
       await execAsync(
         `ffmpeg -y -i "${spatialPath}" ` +
           `-vf "eq=brightness='if(lt(t,0.12),${hammerBright},0)':contrast='if(lt(t,0.12),${hammerContrast},1)':saturation='if(lt(t,0.12),${hammerSat},1)',hue=h='if(lt(t,0.12),${hammerHue},0)'" ` +
-          `-c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${hammerOutput}"`,
         EXEC_OPTIONS
       );
@@ -937,7 +937,7 @@ export async function POST(req: NextRequest) {
       await execAsync(
         `ffmpeg -y -i "${hammerPath}" -vf "tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone" ` +
           `-af "adelay=${startPadMs}|${startPadMs},apad=pad_dur=${endPadSec}" ` +
-          `-c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a aac -b:a ${audioBitrate}k ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a aac -b:a ${audioBitrate}k ` +
           `-f mp4 -brand isom -movflags +faststart "${padOutput}"`,
         EXEC_OPTIONS
       );
@@ -955,7 +955,7 @@ export async function POST(req: NextRequest) {
       // Burn subtitles using ASS filter — re-encode video with captions overlay
       await execAsync(
         `ffmpeg -y -i "${padPath}" -vf "ass=${assPath}" ` +
-          `-c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${captionOutput}"`,
         EXEC_OPTIONS
       );
@@ -972,7 +972,7 @@ export async function POST(req: NextRequest) {
       const hueShift = Math.floor(rand(1, 360));
       await execAsync(
         `ffmpeg -y -i "${captionedPath}" -vf "select='if(lt(n\\,2),1,1)',hue=h='if(lt(t,0.08),${hueShift},0)'" ` +
-          `-c:v libx264 -profile:v high -preset ultrafast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
+          `-c:v libx264 -profile:v high -preset veryfast -crf ${crfValue} -pix_fmt yuv420p -c:a copy ` +
           `-f mp4 -brand isom -movflags +faststart "${thumbPath}"`,
         EXEC_OPTIONS
       );
