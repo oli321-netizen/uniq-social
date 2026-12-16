@@ -158,10 +158,6 @@ export default function ProcessView(props: {
   showCaptionSettings: boolean;
   setShowCaptionSettings: (v: boolean) => void;
   hasVideos: boolean;
-  pictureFlash: boolean;
-  setPictureFlash: (value: boolean) => void;
-  pictureName: string;
-  onPicture: (file: File | null) => void;
   keyframeZoom: boolean;
   setKeyframeZoom: (value: boolean) => void;
   evolvedFlash: boolean;
@@ -317,19 +313,6 @@ export default function ProcessView(props: {
       </div>
 
       <div className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">
-        <Toggle label="Picture flash" on={props.pictureFlash} onClick={() => props.setPictureFlash(!props.pictureFlash)} />
-        {props.pictureFlash && (
-          <label className="mt-1 block text-[12px] text-[#8a8ea3]">
-            Picture
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-              aria-label="Picture"
-              className="mt-1 block w-full text-[12px] text-[#c9cbd8]"
-              onChange={(event) => props.onPicture(event.target.files?.[0] || null)}
-            />
-          </label>
-        )}
         <Toggle label="Zoom" on={props.keyframeZoom} onClick={() => props.setKeyframeZoom(!props.keyframeZoom)} />
         <Toggle label="Evolved flash" detail="Brief brightness pulse — engagement boost" on={props.evolvedFlash} onClick={() => props.setEvolvedFlash(!props.evolvedFlash)} />
       </div>
