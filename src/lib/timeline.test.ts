@@ -1,6 +1,6 @@
 import { spawn } from "child_process";
 import { mkdir } from "fs/promises";
-import { mediaEndSeconds, packetEndFromCsv, planKeptSegments, protectedVoiceChain, videoHoldSeconds } from "@/lib/timeline";
+import { mediaEndSeconds, packetEndFromCsv, planKeptSegments, protectedVoiceChain, sourceWindowFilters, videoHoldSeconds } from "@/lib/timeline";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -94,6 +94,11 @@ async function main() {
   const chain = protectedVoiceChain({ voiceEnd: 8.5, startPadMs: 20, endPadMs: 30, noise: true });
   assert(chain.indexOf("apad=whole_dur=8.500") < chain.indexOf("amix="), "voice is padded before the mix");
   assert(chain.includes("dropout_transition=0"), "mix must not fade the voice out early");
+  assert(chain.includes("apad=pad_dur=0.030"), "the trailing pad is only the small duration pad");
+  assert(!chain.includes("whole_dur=8.550"), "do not fill the picture length with silence");
+  const tail = sourceWindowFilters(5.4, null);
+  assert(tail.audio === "atrim=start=5.400,asetpts=PTS-STARTPTS", "the last segment reads to the last sample");
+  assert(sourceWindowFilters(1, 2.5).video.includes("trim=start=1.000:end=2.500"), "middle segments trim in source time");
   const whole = planKeptSegments(8, []);
   assert(whole.length === 1 && whole[0][0] === 0 && whole[0][1] === 8, "no cuts keeps the entire timeline");
   const kept = planKeptSegments(8, [1.2, 3, 7.9, 6]);
@@ -185,6 +190,32 @@ async function main() {
   assert(offTone > -40, `options-off lost the ending tone (${offTone} dB)`);
   console.log("options off", { video: off.video.toFixed(3), audio: off.audio.toFixed(3), tailTone: offTone });
   console.log("vfr tail kept");
+
+  // Silence, then a loud ending. Output -to after pitch keeps the stream full of the
+  // earlier audio and drops the ending. Source-time trim keeps the ending loud.
+  await run("ffmpeg", [
+    "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=7.2",
+    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=6.6",
+    "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=0.6",
+    "-filter_complex", "[1:a][2:a]concat=n=2:v=0:a=1[a]",
+    "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+    "-c:a", "aac", "-ar", "48000", "/tmp/tail-proof/beep.mp4",
+  ]);
+  const pitch = 1.04;
+  const speed = 0.99;
+  const atempo = speed / pitch;
+  const oldAf = `asetrate=44100*${pitch},aresample=44100,atempo=${atempo.toFixed(4)}`;
+  await run("ffmpeg", ["-y", "-i", "/tmp/tail-proof/beep.mp4", "-ss", "0.05", "-to", "7.2", "-map", "0:v:0", "-map", "0:a:0", "-vf", `setpts=${(1 / speed).toFixed(6)}*PTS,format=yuv420p`, "-af", oldAf, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "/tmp/tail-proof/beep-old.mp4"]);
+  const win = sourceWindowFilters(0.05, null);
+  const newAf = `${win.audio},asetrate=48000*${pitch},aresample=48000,atempo=${atempo.toFixed(4)}`;
+  await run("ffmpeg", ["-y", "-i", "/tmp/tail-proof/beep.mp4", "-map", "0:v:0", "-map", "0:a:0", "-vf", `${win.video},setpts=${(1 / speed).toFixed(6)}*PTS,format=yuv420p,setsar=1`, "-af", newAf, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "/tmp/tail-proof/beep-new.mp4"]);
+  const oldDur = await probe("/tmp/tail-proof/beep-old.mp4");
+  const newDur = await probe("/tmp/tail-proof/beep-new.mp4");
+  const oldEnd = await toneAt("/tmp/tail-proof/beep-old.mp4", Math.max(0, oldDur.audio - 0.35));
+  const newEnd = await toneAt("/tmp/tail-proof/beep-new.mp4", Math.max(0, newDur.audio - 0.35));
+  assert(oldEnd < -45, `output -to was expected to drop the ending tone, got ${oldEnd}`);
+  assert(newEnd > -35, `source trim lost the ending tone (${newEnd} dB)`);
+  console.log("segment trim", { oldEnd, oldAudio: oldDur.audio.toFixed(3), newEnd, newAudio: newDur.audio.toFixed(3) });
 }
 
 const entry = process.argv[1] || "";
