@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type DragEvent, type RefObject } from "react";
-import JSZip from "jszip";
 import { Download, Loader2, Upload } from "lucide-react";
 
 export type ProcessorSettings = {
@@ -210,13 +209,19 @@ export default function ProcessView(props: {
     if (chosen.length === 0) return;
     setZipping(true);
     try {
-      const zip = new JSZip();
-      await Promise.all(chosen.map(async (row) => {
-        if (!row.output) return;
-        const res = await fetch(row.output.url);
-        zip.file(row.output.filename, await res.blob());
-      }));
-      const blob = await zip.generateAsync({ type: "blob", compression: "STORE" });
+      const urls = chosen
+        .filter((row) => row.output)
+        .map((row) => ({ url: row.output!.url, filename: row.output!.filename }));
+
+      const res = await fetch("/api/download-zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ urls }),
+      });
+
+      if (!res.ok) throw new Error("Zip failed");
+
+      const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
