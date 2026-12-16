@@ -886,6 +886,8 @@ export async function POST(req: NextRequest) {
     // Duration pad (tpad)
     const startPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
     const endPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
+    // Total expected duration after video tpad — audio must match this
+    const finalDurationSec = effectiveDuration + (startPadMs + endPadMs) / 1000;
     if (config.durationPad) {
       const startPadSec = (startPadMs / 1000).toFixed(3);
       const endPadSec = (endPadMs / 1000).toFixed(3);
@@ -972,7 +974,7 @@ export async function POST(req: NextRequest) {
       // Pink noise at higher amplitude + weight — still inaudible but scrambles audio fingerprint
       let audioChain = `[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.01`;
       if (needsDurationPadAudio) {
-        audioChain += `[amixed];[amixed]adelay=${startPadMs}|${startPadMs},apad=pad_dur=${(endPadMs / 1000).toFixed(3)}`;
+        audioChain += `[amixed];[amixed]adelay=${startPadMs}|${startPadMs},apad=whole_dur=${finalDurationSec.toFixed(3)}`;
       }
       audioChain += "[aout]";
       fcParts.push(audioChain);
@@ -982,7 +984,7 @@ export async function POST(req: NextRequest) {
     } else if (needsDurationPadAudio) {
       // Single input, but need filter_complex for consistent handling
       fcParts.push(`[0:v]${megaVfChain}[vout]`);
-      fcParts.push(`[0:a]adelay=${startPadMs}|${startPadMs},apad=pad_dur=${(endPadMs / 1000).toFixed(3)}[aout]`);
+      fcParts.push(`[0:a]adelay=${startPadMs}|${startPadMs},apad=whole_dur=${finalDurationSec.toFixed(3)}[aout]`);
       mapArgs = `-map "[vout]" -map "[aout]"`;
       audioEncodeArgs = `-c:a aac -b:a ${audioBitrate}k`;
     } else {

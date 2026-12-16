@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestUserId } from "@/lib/process-access";
 import { execSync } from "child_process";
-import { writeFileSync, readFileSync, mkdirSync, unlinkSync, existsSync } from "fs";
+import { writeFileSync, readFileSync, mkdirSync } from "fs";
 import { join } from "path";
 import { randomUUID } from "crypto";
 
