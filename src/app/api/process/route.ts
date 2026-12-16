@@ -830,6 +830,18 @@ export async function POST(req: NextRequest) {
 
     updateProcessJob(jobId, { progress: 50, stage: "Applying filters & upscaling" });
 
+    // Probe actual duration of the concatenated video — ms-trims from cuts
+    // make it shorter than effectiveDuration, so audio must match the REAL length
+    let actualVideoDuration = effectiveDuration;
+    try {
+      const { stdout: concatDurOut } = await execAsync(
+        `ffprobe -v quiet -show_entries format=duration -of csv=p=0 "${outputPath}"`,
+        EXEC_OPTIONS
+      );
+      const parsed = parseFloat(concatDurOut.trim());
+      if (parsed > 0) actualVideoDuration = parsed;
+    } catch { /* fall back to effectiveDuration */ }
+
     // --- Build video filter chain ---
     const megaVfParts: string[] = [];
 
@@ -887,7 +899,9 @@ export async function POST(req: NextRequest) {
     const startPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
     const endPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
     // Total expected duration after video tpad — audio must match this
-    const finalDurationSec = effectiveDuration + (startPadMs + endPadMs) / 1000;
+    // Use actualVideoDuration (probed from concatenated file) not effectiveDuration
+    // because ms-trims from cuts make the real video shorter
+    const finalDurationSec = actualVideoDuration + (startPadMs + endPadMs) / 1000;
     if (config.durationPad) {
       const startPadSec = (startPadMs / 1000).toFixed(3);
       const endPadSec = (endPadMs / 1000).toFixed(3);
@@ -946,15 +960,8 @@ export async function POST(req: NextRequest) {
     const needsNoise = config.audioNoiseFloor;
     const needsDurationPadAudio = config.durationPad;
 
-    // Get duration for noise source
-    let noiseDur = 10;
-    if (needsNoise) {
-      const { stdout: durOut } = await execAsync(
-        `ffprobe -v quiet -show_entries format=duration -of csv=p=0 "${outputPath}"`,
-        EXEC_OPTIONS
-      );
-      noiseDur = parseFloat(durOut.trim()) || 10;
-    }
+    // Use probed duration for noise source length
+    const noiseDur = actualVideoDuration > 0 ? actualVideoDuration : 10;
 
     // Build the filter_complex string
     const megaVfChain = megaVfParts.join(",");
