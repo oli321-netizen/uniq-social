@@ -11,9 +11,16 @@ export async function POST(req: NextRequest) {
   const userId = await requestUserId(req);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { urls } = (await req.json()) as { urls: { url: string; filename: string }[] };
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  const urls = body.urls as { url: string; filename: string }[] | undefined;
   if (!urls || !Array.isArray(urls) || urls.length === 0 || urls.length > 20) {
-    return NextResponse.json({ error: "Provide 1-20 file URLs" }, { status: 400 });
+    return NextResponse.json({ error: "Provide 1-20 file URLs", received: typeof urls, keys: Object.keys(body) }, { status: 400 });
   }
 
   const tmpDir = join("/tmp", "uniq-zip", randomUUID());
@@ -31,15 +38,18 @@ export async function POST(req: NextRequest) {
         const res = await fetch(parsed.toString(), {
           headers: { cookie: req.headers.get("cookie") || "" },
         });
-        if (!res.ok) continue;
+        if (!res.ok) {
+          console.error(`[zip] Failed to fetch ${entry.url}: ${res.status}`);
+          continue;
+        }
 
         const buf = Buffer.from(await res.arrayBuffer());
         const safeName = (entry.filename || "video.mp4").replace(/[^a-zA-Z0-9._-]/g, "_");
         const filePath = join(tmpDir, safeName);
         writeFileSync(filePath, buf);
         filePaths.push(safeName);
-      } catch {
-        // Skip failed
+      } catch (err) {
+        console.error(`[zip] Error fetching ${entry.url}:`, err);
       }
     }
 
@@ -49,7 +59,7 @@ export async function POST(req: NextRequest) {
 
     // Use system zip (no compression for speed — videos are already compressed)
     execSync(`cd "${tmpDir}" && zip -0 output.zip ${filePaths.map(f => `"${f}"`).join(" ")}`, {
-      timeout: 60000,
+      timeout: 120000,
     });
 
     const zipBuffer = readFileSync(zipPath);
@@ -66,7 +76,8 @@ export async function POST(req: NextRequest) {
         "Content-Length": String(zipBuffer.length),
       },
     });
-  } catch {
+  } catch (err) {
+    console.error("[zip] Failed to create zip:", err);
     try { execSync(`rm -rf "${tmpDir}"`); } catch { /* */ }
     return NextResponse.json({ error: "Failed to create zip" }, { status: 500 });
   }
