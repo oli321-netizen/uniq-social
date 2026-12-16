@@ -12,6 +12,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/prisma";
 import { planPunchZooms, punchZoomFilter } from "@/lib/keyframe-zoom";
 import { ensureYuv420, evenDim, h264EncodeArgs } from "@/lib/h264-encode";
+import { mediaEndSeconds, planKeptSegments } from "@/lib/timeline";
 import { withFfmpegSlot } from "@/lib/ffmpeg-slot";
 import { createProcessJob, updateProcessJob } from "@/lib/process-jobs";
 
@@ -577,8 +578,13 @@ export async function POST(req: NextRequest) {
       origH = 1920;
 
     let origFps = 30;
-    for (const stream of probeData.streams) {
-      if (stream.codec_type === "video") {
+    const streamDurations: number[] = [];
+    let sawVideo = false;
+    for (const stream of probeData.streams || []) {
+      const streamDur = parseFloat(stream.duration || "0");
+      if (streamDur > 0) streamDurations.push(streamDur);
+      if (stream.codec_type === "video" && !sawVideo) {
+        sawVideo = true;
         origW = evenDim(parseInt(stream.width, 10));
         origH = evenDim(parseInt(stream.height, 10));
         // Parse frame rate — r_frame_rate is e.g. "30/1" or "30000/1001"
@@ -587,9 +593,9 @@ export async function POST(req: NextRequest) {
           const fpsVal = parts.length === 2 ? parseInt(parts[0]) / parseInt(parts[1]) : parseFloat(parts[0]);
           if (fpsVal > 0 && fpsVal < 120) origFps = fpsVal;
         }
-        break;
       }
     }
+    const mediaEnd = mediaEndSeconds(duration, streamDurations);
 
     // === Hash source video for history tracking ===
     const sourceHash = createHash("sha256").update(buffer).digest("hex");
@@ -619,10 +625,6 @@ export async function POST(req: NextRequest) {
     // Anti-detection: audio pitch shift — ±4% sample rate change (still imperceptible, but
     // pushes past the tolerance window of Chromaprint/AcoustID fingerprinting algorithms)
     const audioPitchFactor = config.audioPitchShift ? parseFloat(rand(0.96, 1.04).toFixed(4)) : 1.0;
-
-    // Anti-detection: audio tempo micro-shift — ±2% speed independent of pitch
-    // Changes the waveform timing which is a separate fingerprint axis from pitch
-    const audioTempoFactor = config.audioPitchShift ? parseFloat(rand(0.98, 1.02).toFixed(4)) : 1.0;
 
     // Anti-detection: colour channel shift — independent R/G/B level adjustments via colorchannelmixer
     const ccmRR = config.colourChannelShift ? parseFloat(rand(0.99, 1.01).toFixed(4)) : 1.0;
@@ -674,34 +676,21 @@ export async function POST(req: NextRequest) {
     const spatialDy = config.spatialShift ? Math.floor(rand(4, 16)) * (Math.random() > 0.5 ? 1 : -1) : 0;
 
     // Random parameters
-    const startTrim = parseFloat(rand(config.trimMin, config.trimMax).toFixed(3));
+    const startTrim = Math.min(parseFloat(rand(config.trimMin, config.trimMax).toFixed(3)), Math.max(0, mediaEnd - 0.4));
     const zoomPct = parseFloat(rand(config.zoomMin, config.zoomMax).toFixed(2));
-    const effectiveDuration = duration - startTrim;
+    // Trim only the opening. The tail stays so speech is not cut off mid-sentence.
+    const effectiveDuration = Math.max(0.2, mediaEnd - startTrim);
 
-    // Generate random cut points
+    // Generate random cut points in the middle, never in the closing words
     const numCuts = Math.floor(rand(config.cutsMin, config.cutsMax + 1));
     const cutPoints: number[] = [];
-    for (let i = 0; i < numCuts; i++) {
-      cutPoints.push(parseFloat(rand(0.5, effectiveDuration - 0.5).toFixed(3)));
+    if (effectiveDuration > 1.5) {
+      for (let i = 0; i < numCuts; i++) {
+        cutPoints.push(parseFloat(rand(0.4, effectiveDuration - 0.4).toFixed(3)));
+      }
     }
     const uniqueCuts = Array.from(new Set(cutPoints)).sort((a, b) => a - b);
-
-    // Build segments
-    const segments: [number, number][] = [];
-    let prev = 0;
-    for (const cp of uniqueCuts) {
-      if (cp - prev < 0.3) continue;
-      const msTrim = parseFloat(rand(0.01, 0.05).toFixed(3));
-      const segEnd = parseFloat((cp - msTrim).toFixed(3));
-      if (segEnd > prev + 0.1) {
-        segments.push([prev, segEnd]);
-      }
-      prev = cp;
-    }
-    if (effectiveDuration - prev > 0.3) {
-      const msTrim = parseFloat(rand(0.01, 0.05).toFixed(3));
-      segments.push([prev, parseFloat((effectiveDuration - msTrim).toFixed(3))]);
-    }
+    const segments = planKeptSegments(effectiveDuration, uniqueCuts);
 
     // Zoom crop values
     const zoomFactor = 1 + zoomPct / 100;
@@ -750,8 +739,8 @@ export async function POST(req: NextRequest) {
       segments,
       async ([segStart, segEnd], i) => {
         const segPath = path.join(tmpDir!, `seg_${i}.mp4`);
-        const actualStart = startTrim + segStart;
-        const segDur = segEnd - segStart;
+        const srcStart = (startTrim + segStart).toFixed(3);
+        const srcEnd = (startTrim + segEnd).toFixed(3);
 
         // === SPEED OPTIMISATION 2: Use veryfast preset (not ultrafast — ultrafast disables CABAC/B-frames, making profile effectively Constrained Baseline) with randomised CRF/GOP ===
         const speedVf = speedFactor !== 1.0 ? `,setpts=${(1 / speedFactor).toFixed(6)}*PTS` : "";
@@ -759,14 +748,13 @@ export async function POST(req: NextRequest) {
 
         // Build audio filter chain
         const afFilters: string[] = [];
-        if (speedFactor !== 1.0) afFilters.push(`atempo=${speedFactor.toFixed(4)}`);
-        // Anti-detection: audio pitch shift — change sample rate then resample back (±4%)
+        // asetrate shortens the audio by the pitch factor. atempo restores that time, then matches the picture speed.
+        const audioTempo = speedFactor / (audioPitchFactor !== 1.0 ? audioPitchFactor : 1);
         if (audioPitchFactor !== 1.0) {
           afFilters.push(`asetrate=44100*${audioPitchFactor.toFixed(4)}`);
           afFilters.push("aresample=44100");
         }
-        // Anti-detection: audio tempo micro-shift — ±2% independent of pitch
-        if (audioTempoFactor !== 1.0) afFilters.push(`atempo=${audioTempoFactor.toFixed(4)}`);
+        if (Math.abs(audioTempo - 1) > 0.0001) afFilters.push(`atempo=${audioTempo.toFixed(4)}`);
         // Anti-detection: EQ shift — high/low pass + mid-band EQ alters frequency fingerprint
         if (audioHighpass > 0) afFilters.push(`highpass=f=${audioHighpass}`);
         if (audioLowpass > 0) afFilters.push(`lowpass=f=${audioLowpass}`);
@@ -777,7 +765,7 @@ export async function POST(req: NextRequest) {
         const fpsOut = fpsShift !== 0 ? origFps + fpsShift : null;
 
         await execAsync(
-          `ffmpeg -y -ss ${actualStart} -i "${inputPath}" -t ${segDur} -map 0:v:0 -map 0:a:0? ` +
+          `ffmpeg -y -i "${inputPath}" -ss ${srcStart} -to ${srcEnd} -map 0:v:0 -map 0:a:0? ` +
             `-vf "${videoFilter}" ${afArg}${h264EncodeArgs({ crf: crfValue, profile: h264Profile, gop: segGop, fps: fpsOut })} ` +
             `-c:a aac -b:a ${audioBitrate}k -threads 2 "${segPath}"`,
           EXEC_OPTIONS
