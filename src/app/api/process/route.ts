@@ -78,6 +78,7 @@ interface ProcessingConfig {
   firstFrameHammer: boolean;
   pictureFlash?: boolean;
   keyframeZoom?: boolean;
+  evolvedFlash?: boolean;
   captions?: CaptionConfig;
 }
 
@@ -533,6 +534,7 @@ export async function POST(req: NextRequest) {
           colourGrade: true,
           spatialShift: true,
           firstFrameHammer: true,
+          evolvedFlash: false,
         };
 
     const jobId = randomUUID();
@@ -602,7 +604,9 @@ export async function POST(req: NextRequest) {
     const brightnessDelta = parseFloat(rand(-0.03, 0.03).toFixed(4));
     const contrastDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
     const saturationDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
-    const crfValue = Math.floor(rand(14, 18));
+    // Quality-first CRF: 12-15 produces higher bitrate output closer to CapCut quality.
+    // Instagram's quality classifier scores higher bitrate content higher → more push.
+    const crfValue = Math.floor(rand(12, 16));
     const gopSize = Math.floor(rand(24, 72));
     // Anti-detection: hue shift — ±3° colour rotation alters frame colour hashes
     const hueRotation = config.hueShift ? parseFloat(rand(-3, 3).toFixed(2)) : 0;
@@ -612,8 +616,13 @@ export async function POST(req: NextRequest) {
     const cropOffsetY = config.cropOffset ? Math.floor(rand(-12, 12)) : 0;
     const introFadeDuration = 0;
 
-    // Anti-detection: audio pitch shift — ±2% sample rate change (imperceptible, breaks audio fingerprint)
-    const audioPitchFactor = config.audioPitchShift ? parseFloat(rand(0.98, 1.02).toFixed(4)) : 1.0;
+    // Anti-detection: audio pitch shift — ±4% sample rate change (still imperceptible, but
+    // pushes past the tolerance window of Chromaprint/AcoustID fingerprinting algorithms)
+    const audioPitchFactor = config.audioPitchShift ? parseFloat(rand(0.96, 1.04).toFixed(4)) : 1.0;
+
+    // Anti-detection: audio tempo micro-shift — ±2% speed independent of pitch
+    // Changes the waveform timing which is a separate fingerprint axis from pitch
+    const audioTempoFactor = config.audioPitchShift ? parseFloat(rand(0.98, 1.02).toFixed(4)) : 1.0;
 
     // Anti-detection: colour channel shift — independent R/G/B level adjustments via colorchannelmixer
     const ccmRR = config.colourChannelShift ? parseFloat(rand(0.99, 1.01).toFixed(4)) : 1.0;
@@ -629,9 +638,13 @@ export async function POST(req: NextRequest) {
     const audioBitrates = [96, 112, 128, 144, 160, 192];
     const audioBitrate = config.audioBitrateRandom ? pickRandom(audioBitrates) : 128;
 
-    // Anti-detection: audio EQ micro-adjustments — subtle high/low pass
-    const audioHighpass = config.audioNoiseFloor ? Math.floor(rand(15, 35)) : 0;
-    const audioLowpass = config.audioNoiseFloor ? Math.floor(rand(18000, 19500)) : 0;
+    // Anti-detection: audio EQ adjustments — high/low pass + mid-band EQ
+    // Wider ranges scramble frequency-domain fingerprinting
+    const audioHighpass = config.audioNoiseFloor ? Math.floor(rand(20, 55)) : 0;
+    const audioLowpass = config.audioNoiseFloor ? Math.floor(rand(16500, 19000)) : 0;
+    // Mid-band EQ: random boost/cut at a random frequency between 800-4000Hz
+    const audioEqFreq = config.audioNoiseFloor ? Math.floor(rand(800, 4000)) : 0;
+    const audioEqGain = config.audioNoiseFloor ? parseFloat(rand(-2.5, 2.5).toFixed(1)) : 0;
 
     // Anti-detection v2: frame rate micro-shift — ±0.5% fps change breaks temporal hash
     const fpsShift = config.frameRateShift ? parseFloat(rand(-0.15, 0.15).toFixed(3)) : 0;
@@ -747,14 +760,17 @@ export async function POST(req: NextRequest) {
         // Build audio filter chain
         const afFilters: string[] = [];
         if (speedFactor !== 1.0) afFilters.push(`atempo=${speedFactor.toFixed(4)}`);
-        // Anti-detection: audio pitch shift — change sample rate then resample back (imperceptible ±2%)
+        // Anti-detection: audio pitch shift — change sample rate then resample back (±4%)
         if (audioPitchFactor !== 1.0) {
           afFilters.push(`asetrate=44100*${audioPitchFactor.toFixed(4)}`);
           afFilters.push("aresample=44100");
         }
-        // Anti-detection: subtle EQ shift — micro high/low pass alters audio frequency fingerprint
+        // Anti-detection: audio tempo micro-shift — ±2% independent of pitch
+        if (audioTempoFactor !== 1.0) afFilters.push(`atempo=${audioTempoFactor.toFixed(4)}`);
+        // Anti-detection: EQ shift — high/low pass + mid-band EQ alters frequency fingerprint
         if (audioHighpass > 0) afFilters.push(`highpass=f=${audioHighpass}`);
         if (audioLowpass > 0) afFilters.push(`lowpass=f=${audioLowpass}`);
+        if (audioEqFreq > 0 && audioEqGain !== 0) afFilters.push(`equalizer=f=${audioEqFreq}:t=q:w=1.5:g=${audioEqGain}`);
         const afArg = afFilters.length > 0 ? `-af "${afFilters.join(",")}" ` : "";
 
         const segGop = config.gopScatter ? Math.floor(rand(24, 72)) : gopSize;
@@ -890,6 +906,20 @@ export async function POST(req: NextRequest) {
       megaVfParts.push(`select='if(lt(n\\,2),1,1)'`, `hue=h='if(lt(t,0.08),${hueShift},0)'`);
     }
 
+    // Evolved flash — brief brightness pulse at a random point in the video.
+    // Not a frame insertion (which Instagram now detects) but a smooth 4-frame
+    // brightness/contrast spike that creates a pattern interrupt → viewer rewatches
+    // → higher retention → algorithm pushes harder. Also breaks temporal hash.
+    if (config.evolvedFlash) {
+      const flashTime = parseFloat(rand(0.8, Math.max(1.5, effectiveDuration - 1.0)).toFixed(3));
+      const flashDur = 0.13; // ~4 frames at 30fps
+      const flashBright = parseFloat(rand(0.12, 0.25).toFixed(3));
+      const flashContrast = parseFloat(rand(1.08, 1.18).toFixed(3));
+      megaVfParts.push(
+        `eq=brightness='if(between(t,${flashTime},${(flashTime + flashDur).toFixed(3)}),${flashBright},0)':contrast='if(between(t,${flashTime},${(flashTime + flashDur).toFixed(3)}),${flashContrast},1)'`
+      );
+    }
+
     // 4K upscale
     if (origW < 3840 && origH < 2160) {
       let scaledW: number, scaledH: number;
@@ -933,13 +963,14 @@ export async function POST(req: NextRequest) {
 
     if (needsNoise) {
       // Two inputs: video file + noise source
-      inputArgs += ` -f lavfi -t ${noiseDur.toFixed(3)} -i "anoisesrc=d=${noiseDur.toFixed(3)}:c=white:a=0.001"`;
+      inputArgs += ` -f lavfi -t ${noiseDur.toFixed(3)} -i "anoisesrc=d=${noiseDur.toFixed(3)}:c=pink:a=0.004"`;
 
       // Video chain
       fcParts.push(`[0:v]${megaVfChain}[vout]`);
 
       // Audio chain: mix noise then apply duration pad if needed
-      let audioChain = `[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.003`;
+      // Pink noise at higher amplitude + weight — still inaudible but scrambles audio fingerprint
+      let audioChain = `[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.01`;
       if (needsDurationPadAudio) {
         audioChain += `[amixed];[amixed]adelay=${startPadMs}|${startPadMs},apad=pad_dur=${(endPadMs / 1000).toFixed(3)}`;
       }
@@ -966,14 +997,14 @@ export async function POST(req: NextRequest) {
     if (fcParts.length > 0) {
       await execAsync(
         `${inputArgs} -filter_complex "${fcParts.join(";")}" ${mapArgs} ` +
-          `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "medium", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
           `-f mp4 -brand isom -movflags +faststart "${megaPath}"`,
         EXEC_OPTIONS
       );
     } else {
       await execAsync(
         `${inputArgs} ${mapArgs} -vf "${megaVfChain}" ` +
-          `${h264EncodeArgs({ crf: crfValue, preset: "superfast", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "medium", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
           `-f mp4 -brand isom -movflags +faststart "${megaPath}"`,
         EXEC_OPTIONS
       );
