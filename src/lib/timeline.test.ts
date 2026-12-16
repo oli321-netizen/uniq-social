@@ -1,6 +1,6 @@
 import { spawn } from "child_process";
 import { mkdir } from "fs/promises";
-import { mediaEndSeconds, planKeptSegments } from "@/lib/timeline";
+import { mediaEndSeconds, packetEndFromCsv, planKeptSegments, protectedVoiceChain, videoHoldSeconds } from "@/lib/timeline";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -89,6 +89,11 @@ async function encodeKept(input: string, output: string, speed: number) {
 
 async function main() {
   assert(mediaEndSeconds(8, [7.2, 8.4]) === 8.4, "audio longer than the container is the end");
+  assert(packetEndFromCsv("1.0,0.02\n8.5,0.021\n") === 8.521, "packet end is the last sample");
+  assert(Math.abs(videoHoldSeconds(7.8, 8.5, 0.04) - 0.74) < 0.001, "hold covers the audio past the video");
+  const chain = protectedVoiceChain({ voiceEnd: 8.5, startPadMs: 20, endPadMs: 30, noise: true });
+  assert(chain.indexOf("apad=whole_dur=8.500") < chain.indexOf("amix="), "voice is padded before the mix");
+  assert(chain.includes("dropout_transition=0"), "mix must not fade the voice out early");
   const whole = planKeptSegments(8, []);
   assert(whole.length === 1 && whole[0][0] === 0 && whole[0][1] === 8, "no cuts keeps the entire timeline");
   const kept = planKeptSegments(8, [1.2, 3, 7.9, 6]);
@@ -121,6 +126,65 @@ async function main() {
     console.log(label, { audio: out.audio.toFixed(3), scaled: scaled.toFixed(3), tone });
   }
   console.log("tail kept ok");
+
+  await run("ffmpeg", [
+    "-y", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=60:duration=8",
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=7.2",
+    "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=1.4",
+    "-filter_complex", "[0:v]select='not(eq(mod(n,4),0))',setpts=PTS-STARTPTS[v];[1:a][2:a]concat=n=2:v=0:a=1[a]",
+    "-map", "[v]", "-map", "[a]", "-fps_mode", "vfr",
+    "-c:v", "libx265", "-tag:v", "hvc1", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-x265-params", "log-level=error:keyint=60", "-video_track_timescale", "600",
+    "-c:a", "aac", "-ar", "48000", "-b:a", "128k", "/tmp/tail-proof/vfr.mov",
+  ]);
+  const vfrIn = await probe("/tmp/tail-proof/vfr.mov");
+  const toneAt = async (file: string, start: number) => {
+    const child = spawn("ffmpeg", ["-ss", String(start), "-i", file, "-t", "0.3", "-af", "highpass=f=700,lowpass=f=1100,astats=metadata=1:reset=0,ametadata=print:key=lavfi.astats.Overall.RMS_level", "-f", "null", "-"], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    const code = await new Promise<number>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (status) => resolve(status ?? 1));
+    });
+    if (code !== 0) return -120;
+    const levels = [...stderr.matchAll(/RMS_level=(-?\d+(?:\.\d+)?|inf|-inf)/g)].map((match) => Number(match[1])).filter((level) => Number.isFinite(level));
+    return levels.length ? Math.max(...levels) : -120;
+  };
+  console.log("vfr input", { video: vfrIn.video.toFixed(3), audio: vfrIn.audio.toFixed(3) });
+
+  await run("ffmpeg", ["-y", "-i", "/tmp/tail-proof/vfr.mov", "-ss", "0.100", "-to", "4.000", "-map", "0:v:0", "-map", "0:a:0", "-vf", "scale=720:1280,format=yuv420p,setsar=1", "-af", "asetrate=48000*1.02,aresample=48000,atempo=0.9902", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "30", "-c:a", "aac", "/tmp/tail-proof/v0.mp4"]);
+  await run("ffmpeg", ["-y", "-i", "/tmp/tail-proof/vfr.mov", "-ss", "4.020", "-map", "0:v:0", "-map", "0:a:0", "-vf", "setpts=0.990099*PTS,scale=720:1280,format=yuv420p,setsar=1", "-af", "atempo=1.0100", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "30", "-r", "30", "-c:a", "aac", "/tmp/tail-proof/v1.mp4"]);
+  await import("fs/promises").then((fs) => fs.writeFile("/tmp/tail-proof/vfr-list.txt", "file '/tmp/tail-proof/v0.mp4'\nfile '/tmp/tail-proof/v1.mp4'\n"));
+  await run("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", "/tmp/tail-proof/vfr-list.txt", "-c", "copy", "/tmp/tail-proof/vfr-cat.mp4"]);
+  const cat = await probe("/tmp/tail-proof/vfr-cat.mp4");
+  console.log("after segments+concat", { video: cat.video.toFixed(3), audio: cat.audio.toFixed(3) });
+
+  const oldNoise = cat.format.toFixed(3);
+  await run("ffmpeg", ["-y", "-i", "/tmp/tail-proof/vfr-cat.mp4", "-f", "lavfi", "-t", oldNoise, "-i", `anoisesrc=d=${oldNoise}:c=pink:a=0.004`, "-filter_complex", "[0:v]scale=1080:1920,format=yuv420p,setsar=1[v];[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.01[a]", "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "30", "-r", "30", "-c:a", "aac", "/tmp/tail-proof/vfr-old.mp4"]);
+  const oldOut = await probe("/tmp/tail-proof/vfr-old.mp4");
+  const late = Math.max(0, cat.audio - 0.3);
+  const oldTone = await toneAt("/tmp/tail-proof/vfr-old.mp4", late);
+  console.log("old upscale mix", { video: oldOut.video.toFixed(3), audio: oldOut.audio.toFixed(3), tailTone: oldTone });
+
+  const hold = videoHoldSeconds(cat.video, cat.audio, 0.04).toFixed(3);
+  const voice = protectedVoiceChain({ voiceEnd: cat.audio, startPadMs: 20, endPadMs: 40, noise: true });
+  const noise = (cat.audio + 0.06).toFixed(3);
+  await run("ffmpeg", ["-y", "-i", "/tmp/tail-proof/vfr-cat.mp4", "-f", "lavfi", "-t", noise, "-i", `anoisesrc=d=${noise}:c=pink:a=0.004:r=48000`, "-filter_complex", `[0:v]tpad=start_duration=0.020:stop_duration=${hold}:start_mode=clone:stop_mode=clone,scale=1080:1920,format=yuv420p,setsar=1[v];${voice}`, "-map", "[v]", "-map", "[aout]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "30", "-r", "30", "-c:a", "aac", "/tmp/tail-proof/vfr-new.mp4"]);
+  const neu = await probe("/tmp/tail-proof/vfr-new.mp4");
+  const newTone = await toneAt("/tmp/tail-proof/vfr-new.mp4", late);
+  assert(neu.audio + 0.05 >= cat.audio, `upscale audio ${neu.audio} ended before the joined voice ${cat.audio}`);
+  assert(newTone > -40, `upscale lost the ending tone (${newTone} dB)`);
+  assert(oldOut.audio < cat.audio - 0.2, `old mix did not cut the tail (${oldOut.audio} vs ${cat.audio})`);
+  assert(oldTone < -50, "the old mix was expected to drop the tone, so this fixture no longer shows the bug");
+  console.log("new upscale mix", { video: neu.video.toFixed(3), audio: neu.audio.toFixed(3), tailTone: newTone });
+
+  await run("ffmpeg", ["-y", "-i", "/tmp/tail-proof/vfr.mov", "-map", "0:v:0", "-map", "0:a:0", "-vf", "scale=1080:1920,format=yuv420p,setsar=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "30", "-r", "30", "-c:a", "aac", "/tmp/tail-proof/vfr-off.mp4"]);
+  const off = await probe("/tmp/tail-proof/vfr-off.mp4");
+  const offTone = await toneAt("/tmp/tail-proof/vfr-off.mp4", Math.max(0, vfrIn.audio - 0.45));
+  assert(off.audio + 0.05 >= vfrIn.audio, `options-off audio ${off.audio} shorter than input ${vfrIn.audio}`);
+  assert(offTone > -40, `options-off lost the ending tone (${offTone} dB)`);
+  console.log("options off", { video: off.video.toFixed(3), audio: off.audio.toFixed(3), tailTone: offTone });
+  console.log("vfr tail kept");
 }
 
 const entry = process.argv[1] || "";
