@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestUserId } from "@/lib/process-access";
+import { canReadProcessJob } from "@/lib/process-access";
+import { getProcessJob } from "@/lib/process-jobs";
 import { execSync } from "child_process";
-import { writeFileSync, readFileSync, mkdirSync } from "fs";
+import { readFileSync, mkdirSync, copyFileSync } from "fs";
 import { join } from "path";
 import { randomUUID } from "crypto";
 
@@ -18,9 +20,27 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
+  // Accept either jobIds (read files directly from disk) or urls (legacy)
+  const jobIds = body.jobIds as string[] | undefined;
   const urls = body.urls as { url: string; filename: string }[] | undefined;
-  if (!urls || !Array.isArray(urls) || urls.length === 0 || urls.length > 20) {
-    return NextResponse.json({ error: "Provide 1-20 file URLs", received: typeof urls, keys: Object.keys(body) }, { status: 400 });
+
+  // Extract job IDs from URLs if jobIds not provided
+  let jobs: { jobId: string; filename: string }[] = [];
+
+  if (jobIds && Array.isArray(jobIds) && jobIds.length > 0) {
+    jobs = jobIds.map(id => ({ jobId: id, filename: `uniq_${id.slice(0, 8)}.mp4` }));
+  } else if (urls && Array.isArray(urls) && urls.length > 0) {
+    // Parse job IDs from URLs like /api/process/{jobId}/file
+    for (const entry of urls) {
+      const match = entry.url.match(/\/api\/process\/([^/]+)\/file/);
+      if (match) {
+        jobs.push({ jobId: match[1], filename: entry.filename || "video.mp4" });
+      }
+    }
+  }
+
+  if (jobs.length === 0 || jobs.length > 20) {
+    return NextResponse.json({ error: "Provide 1-20 files" }, { status: 400 });
   }
 
   const tmpDir = join("/tmp", "uniq-zip", randomUUID());
@@ -28,36 +48,34 @@ export async function POST(req: NextRequest) {
   const zipPath = join(tmpDir, "output.zip");
 
   try {
-    // Fetch all files server-side
     const filePaths: string[] = [];
-    for (const entry of urls) {
-      try {
-        const parsed = new URL(entry.url, req.nextUrl.origin);
-        if (parsed.origin !== req.nextUrl.origin) continue;
 
-        const res = await fetch(parsed.toString(), {
-          headers: { cookie: req.headers.get("cookie") || "" },
-        });
-        if (!res.ok) {
-          console.error(`[zip] Failed to fetch ${entry.url}: ${res.status}`);
+    for (const entry of jobs) {
+      try {
+        const job = getProcessJob(entry.jobId);
+        if (!job || job.status !== "done" || !job.outputPath) {
+          console.error(`[zip] Job ${entry.jobId} not found or not done`);
+          continue;
+        }
+        if (!(await canReadProcessJob(userId, job.userId))) {
+          console.error(`[zip] Unauthorized for job ${entry.jobId}`);
           continue;
         }
 
-        const buf = Buffer.from(await res.arrayBuffer());
-        const safeName = (entry.filename || "video.mp4").replace(/[^a-zA-Z0-9._-]/g, "_");
-        const filePath = join(tmpDir, safeName);
-        writeFileSync(filePath, buf);
+        const safeName = (entry.filename || job.filename || "video.mp4").replace(/[^a-zA-Z0-9._-]/g, "_");
+        const destPath = join(tmpDir, safeName);
+        copyFileSync(job.outputPath, destPath);
         filePaths.push(safeName);
       } catch (err) {
-        console.error(`[zip] Error fetching ${entry.url}:`, err);
+        console.error(`[zip] Error reading job ${entry.jobId}:`, err);
       }
     }
 
     if (filePaths.length === 0) {
-      return NextResponse.json({ error: "No files could be fetched" }, { status: 400 });
+      return NextResponse.json({ error: "No files available — videos may have expired. Process again." }, { status: 400 });
     }
 
-    // Use system zip (no compression for speed — videos are already compressed)
+    // Use system zip (no compression — videos are already compressed)
     execSync(`cd "${tmpDir}" && zip -0 output.zip ${filePaths.map(f => `"${f}"`).join(" ")}`, {
       timeout: 120000,
     });
@@ -65,9 +83,7 @@ export async function POST(req: NextRequest) {
     const zipBuffer = readFileSync(zipPath);
 
     // Clean up
-    try {
-      execSync(`rm -rf "${tmpDir}"`);
-    } catch { /* best effort */ }
+    try { execSync(`rm -rf "${tmpDir}"`); } catch { /* best effort */ }
 
     return new NextResponse(zipBuffer, {
       headers: {
