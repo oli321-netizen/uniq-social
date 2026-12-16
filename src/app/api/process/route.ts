@@ -12,7 +12,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/prisma";
 import { planPunchZooms, punchZoomFilter } from "@/lib/keyframe-zoom";
 import { ensureYuv420, evenDim, h264EncodeArgs } from "@/lib/h264-encode";
-import { mediaEndSeconds, planKeptSegments } from "@/lib/timeline";
+import { mediaEndSeconds, packetEndFromCsv, planKeptSegments, protectedVoiceChain, sourceWindowFilters, videoHoldSeconds } from "@/lib/timeline";
 import { withFfmpegSlot } from "@/lib/ffmpeg-slot";
 import { createProcessJob, updateProcessJob } from "@/lib/process-jobs";
 
@@ -23,6 +23,26 @@ function execAsync(command: string, options?: { maxBuffer?: number }) {
 
 // Increase exec buffer to 50MB for large video outputs
 const EXEC_OPTIONS = { maxBuffer: 50 * 1024 * 1024 };
+
+async function probeAV(file: string): Promise<{ video: number; audio: number }> {
+  try {
+    const { stdout } = await rawExec(
+      `ffprobe -v error -print_format json -show_streams ${JSON.stringify(file)}`,
+      EXEC_OPTIONS
+    );
+    const data = JSON.parse(stdout) as { streams?: { codec_type?: string; duration?: string }[] };
+    let video = 0;
+    let audio = 0;
+    for (const stream of data.streams || []) {
+      const dur = parseFloat(stream.duration || "0") || 0;
+      if (stream.codec_type === "video") video = Math.max(video, dur);
+      if (stream.codec_type === "audio") audio = Math.max(audio, dur);
+    }
+    return { video, audio };
+  } catch {
+    return { video: 0, audio: 0 };
+  }
+}
 
 type MetadataProfile = "capcut" | "snapchat" | "iphone" | "random";
 
@@ -578,11 +598,20 @@ export async function POST(req: NextRequest) {
       origH = 1920;
 
     let origFps = 30;
+    let audioRate = 48000;
+    let videoStreamDur = 0;
+    let audioStreamDur = 0;
     const streamDurations: number[] = [];
     let sawVideo = false;
     for (const stream of probeData.streams || []) {
       const streamDur = parseFloat(stream.duration || "0");
       if (streamDur > 0) streamDurations.push(streamDur);
+      if (stream.codec_type === "audio") {
+        const rate = parseInt(stream.sample_rate, 10);
+        if (rate > 0) audioRate = rate;
+        if (streamDur > audioStreamDur) audioStreamDur = streamDur;
+      }
+      if (stream.codec_type === "video" && streamDur > videoStreamDur) videoStreamDur = streamDur;
       if (stream.codec_type === "video" && !sawVideo) {
         sawVideo = true;
         origW = evenDim(parseInt(stream.width, 10));
@@ -595,7 +624,18 @@ export async function POST(req: NextRequest) {
         }
       }
     }
-    const mediaEnd = mediaEndSeconds(duration, streamDurations);
+    let packetEnd = 0;
+    try {
+      const { stdout: packetOut } = await execAsync(
+        `ffprobe -v error -select_streams a:0 -show_entries packet=pts_time,duration_time -of csv=p=0 "${inputPath}"`,
+        EXEC_OPTIONS
+      );
+      packetEnd = packetEndFromCsv(packetOut);
+    } catch { /* duration fields still cover a normal file */ }
+    const mediaEnd = mediaEndSeconds(duration, [...streamDurations, packetEnd]);
+    console.info(
+      `[process] ${jobId} input video=${videoStreamDur.toFixed(3)}s audio=${Math.max(audioStreamDur, packetEnd).toFixed(3)}s format=${Number.isFinite(duration) ? duration.toFixed(3) : "0"}s sampleRate=${audioRate}`
+    );
 
     // === Hash source video for history tracking ===
     const sourceHash = createHash("sha256").update(buffer).digest("hex");
@@ -739,20 +779,21 @@ export async function POST(req: NextRequest) {
       segments,
       async ([segStart, segEnd], i) => {
         const segPath = path.join(tmpDir!, `seg_${i}.mp4`);
-        const srcStart = (startTrim + segStart).toFixed(3);
-        const srcEnd = (startTrim + segEnd).toFixed(3);
+        const srcStart = startTrim + segStart;
+        const srcEnd = startTrim + segEnd;
+        const isLast = i === segments.length - 1;
+        const window = sourceWindowFilters(srcStart, isLast ? null : srcEnd);
 
         // === SPEED OPTIMISATION 2: Use veryfast preset (not ultrafast — ultrafast disables CABAC/B-frames, making profile effectively Constrained Baseline) with randomised CRF/GOP ===
         const speedVf = speedFactor !== 1.0 ? `,setpts=${(1 / speedFactor).toFixed(6)}*PTS` : "";
-        const videoFilter = ensureYuv420(`${vf}${speedVf}`);
+        const videoFilter = ensureYuv420(`${window.video},${vf}${speedVf}`);
 
-        // Build audio filter chain
-        const afFilters: string[] = [];
-        // asetrate shortens the audio by the pitch factor. atempo restores that time, then matches the picture speed.
+        // Build audio filter chain. Trim in source time first, then pitch and speed.
+        const afFilters: string[] = [window.audio];
         const audioTempo = speedFactor / (audioPitchFactor !== 1.0 ? audioPitchFactor : 1);
         if (audioPitchFactor !== 1.0) {
-          afFilters.push(`asetrate=44100*${audioPitchFactor.toFixed(4)}`);
-          afFilters.push("aresample=44100");
+          afFilters.push(`asetrate=${audioRate}*${audioPitchFactor.toFixed(4)}`);
+          afFilters.push(`aresample=${audioRate}`);
         }
         if (Math.abs(audioTempo - 1) > 0.0001) afFilters.push(`atempo=${audioTempo.toFixed(4)}`);
         // Anti-detection: EQ shift — high/low pass + mid-band EQ alters frequency fingerprint
@@ -765,10 +806,14 @@ export async function POST(req: NextRequest) {
         const fpsOut = fpsShift !== 0 ? origFps + fpsShift : null;
 
         await execAsync(
-          `ffmpeg -y -i "${inputPath}" -ss ${srcStart} -to ${srcEnd} -map 0:v:0 -map 0:a:0? ` +
+          `ffmpeg -y -i "${inputPath}" -map 0:v:0 -map 0:a:0? ` +
             `-vf "${videoFilter}" ${afArg}${h264EncodeArgs({ crf: crfValue, profile: h264Profile, gop: segGop, fps: fpsOut })} ` +
             `-c:a aac -b:a ${audioBitrate}k -threads 2 "${segPath}"`,
           EXEC_OPTIONS
+        );
+        const segDur = await probeAV(segPath);
+        console.info(
+          `[process] ${jobId} segment ${i + 1}/${segments.length} src=${srcStart.toFixed(3)}-${isLast ? "eof" : srcEnd.toFixed(3)} video=${segDur.video.toFixed(3)}s audio=${segDur.audio.toFixed(3)}s`
         );
         segFiles[i] = segPath;
       },
@@ -818,17 +863,31 @@ export async function POST(req: NextRequest) {
 
     updateProcessJob(jobId, { progress: 50, stage: "Applying filters & upscaling" });
 
-    // Probe actual duration of the concatenated video — ms-trims from cuts
-    // make it shorter than effectiveDuration, so audio must match the REAL length
-    let actualVideoDuration = effectiveDuration;
+    // The video track on an iPhone file often ends before the last audio packet.
+    // Later filters must use the packet end, not the shorter video duration.
+    let concatVideoDur = 0;
+    let voiceEnd = 0;
     try {
-      const { stdout: concatDurOut } = await execAsync(
-        `ffprobe -v quiet -show_entries format=duration -of csv=p=0 "${outputPath}"`,
+      const { stdout: concatProbe } = await execAsync(
+        `ffprobe -v quiet -print_format json -show_format -show_streams "${outputPath}"`,
         EXEC_OPTIONS
       );
-      const parsed = parseFloat(concatDurOut.trim());
-      if (parsed > 0) actualVideoDuration = parsed;
-    } catch { /* fall back to effectiveDuration */ }
+      const concatData = JSON.parse(concatProbe);
+      const formatDur = parseFloat(concatData.format?.duration || "0") || 0;
+      for (const stream of concatData.streams || []) {
+        const streamDur = parseFloat(stream.duration || "0") || 0;
+        if (stream.codec_type === "video" && streamDur > 0) concatVideoDur = streamDur;
+        if (stream.codec_type === "audio" && streamDur > voiceEnd) voiceEnd = streamDur;
+      }
+      if (formatDur > voiceEnd) voiceEnd = formatDur;
+      const { stdout: packetOut } = await execAsync(
+        `ffprobe -v error -select_streams a:0 -show_entries packet=pts_time,duration_time -of csv=p=0 "${outputPath}"`,
+        EXEC_OPTIONS
+      );
+      voiceEnd = Math.max(voiceEnd, packetEndFromCsv(packetOut));
+    } catch { /* fall back to the planned timeline */ }
+    if (!(voiceEnd > 0)) voiceEnd = effectiveDuration;
+    if (!(concatVideoDur > 0)) concatVideoDur = voiceEnd;
 
     // --- Build video filter chain ---
     const megaVfParts: string[] = [];
@@ -883,17 +942,14 @@ export async function POST(req: NextRequest) {
       megaVfParts.push("format=yuv422p");
     }
 
-    // Duration pad (tpad)
+    // Duration pad, plus enough frozen last-frame to cover audio that runs past the video track.
     const startPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
     const endPadMs = config.durationPad ? Math.floor(rand(10, 80)) : 0;
-    // Total expected duration after video tpad — audio must match this
-    // Use actualVideoDuration (probed from concatenated file) not effectiveDuration
-    // because ms-trims from cuts make the real video shorter
-    const finalDurationSec = actualVideoDuration + (startPadMs + endPadMs) / 1000;
-    if (config.durationPad) {
-      const startPadSec = (startPadMs / 1000).toFixed(3);
-      const endPadSec = (endPadMs / 1000).toFixed(3);
-      megaVfParts.push(`tpad=start_duration=${startPadSec}:stop_duration=${endPadSec}:start_mode=clone:stop_mode=clone`);
+    const holdSec = videoHoldSeconds(concatVideoDur, voiceEnd, endPadMs / 1000);
+    if (startPadMs > 0 || holdSec > 0.001) {
+      megaVfParts.push(
+        `tpad=start_duration=${(startPadMs / 1000).toFixed(3)}:stop_duration=${holdSec.toFixed(3)}:start_mode=clone:stop_mode=clone`
+      );
     }
 
     // Captions burn-in
@@ -948,8 +1004,8 @@ export async function POST(req: NextRequest) {
     const needsNoise = config.audioNoiseFloor;
     const needsDurationPadAudio = config.durationPad;
 
-    // Use probed duration for noise source length
-    const noiseDur = actualVideoDuration > 0 ? actualVideoDuration : 10;
+    // Noise has to last at least as long as the voice or the mix closes early.
+    const noiseDur = Math.max(voiceEnd + (startPadMs + endPadMs) / 1000, 0.1);
 
     // Build the filter_complex string
     const megaVfChain = megaVfParts.join(",");
@@ -965,21 +1021,15 @@ export async function POST(req: NextRequest) {
       // Video chain
       fcParts.push(`[0:v]${megaVfChain}[vout]`);
 
-      // Audio chain: mix noise then apply duration pad if needed
-      // Pink noise at higher amplitude + weight — still inaudible but scrambles audio fingerprint
-      let audioChain = `[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.01`;
-      if (needsDurationPadAudio) {
-        audioChain += `[amixed];[amixed]adelay=${startPadMs}|${startPadMs},apad=whole_dur=${finalDurationSec.toFixed(3)}`;
-      }
-      audioChain += "[aout]";
-      fcParts.push(audioChain);
+      // Pad the voice BEFORE the mix. Padding afterwards only adds silence past a cut word.
+      fcParts.push(protectedVoiceChain({ voiceEnd, startPadMs, endPadMs, noise: true }));
 
       mapArgs = `-map "[vout]" -map "[aout]"`;
       audioEncodeArgs = `-c:a aac -b:a ${audioBitrate}k`;
     } else if (needsDurationPadAudio) {
       // Single input, but need filter_complex for consistent handling
       fcParts.push(`[0:v]${megaVfChain}[vout]`);
-      fcParts.push(`[0:a]adelay=${startPadMs}|${startPadMs},apad=whole_dur=${finalDurationSec.toFixed(3)}[aout]`);
+      fcParts.push(protectedVoiceChain({ voiceEnd, startPadMs, endPadMs, noise: false }));
       mapArgs = `-map "[vout]" -map "[aout]"`;
       audioEncodeArgs = `-c:a aac -b:a ${audioBitrate}k`;
     } else {
@@ -1045,6 +1095,8 @@ export async function POST(req: NextRequest) {
         `${finalMetaStr} -brand ${finalBrand} -movflags +faststart "${cleanedPath}"`,
       EXEC_OPTIONS
     );
+    const outputDur = await probeAV(cleanedPath);
+    console.info(`[process] ${jobId} output video=${outputDur.video.toFixed(3)}s audio=${outputDur.audio.toFixed(3)}s`);
 
     updateProcessJob(jobId, { status: "done", progress: 100, outputPath: cleanedPath, filename: `uniq_${Date.now()}.mp4` });
     const finishedDir = tmpDir;
