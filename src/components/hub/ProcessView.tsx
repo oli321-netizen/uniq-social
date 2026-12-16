@@ -162,7 +162,8 @@ export default function ProcessView(props: {
   evolvedFlash: boolean;
   setEvolvedFlash: (value: boolean) => void;
 }) {
-  const [zipping, setZipping] = useState(false);
+  const [zipNote, setZipNote] = useState("");
+  const [zipError, setZipError] = useState("");
   const { settings } = props;
 
   const rows = props.videos.flatMap((video, videoIndex) => {
@@ -204,35 +205,42 @@ export default function ProcessView(props: {
     props.setCopies(Math.max(1, Math.min(100, value)));
   }
 
-  async function downloadZip() {
+  function downloadZip() {
     const chosen = rows.filter((row) => row.output && (selected.length === 0 || selected.includes(row.id)));
-    if (chosen.length === 0) return;
-    setZipping(true);
-    try {
-      const urls = chosen
-        .filter((row) => row.output)
-        .map((row) => ({ url: row.output!.url, filename: row.output!.filename }));
-
-      const res = await fetch("/api/download-zip", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ urls }),
-      });
-
-      if (!res.ok) throw new Error("Zip failed");
-
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `uniq_${Date.now()}.zip`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-    } finally {
-      setZipping(false);
+    const ids = chosen.flatMap((row) => {
+      const match = row.output?.url.match(/\/api\/process\/([^/]+)\/file/);
+      return match ? [decodeURIComponent(match[1])] : [];
+    });
+    if (ids.length === 0) {
+      setZipNote("");
+      setZipError("No finished videos to download.");
+      return;
     }
+    if (ids.length > 20) {
+      setZipNote("");
+      setZipError("Choose 20 videos or fewer.");
+      return;
+    }
+    setZipError("");
+    setZipNote("Preparing zip…");
+    const href = `/api/download-zip?jobs=${ids.map(encodeURIComponent).join(",")}`;
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.src = href;
+    frame.onload = () => {
+      try {
+        const data = JSON.parse(frame.contentDocument?.body?.textContent || "");
+        if (data?.error) {
+          setZipNote("");
+          setZipError(String(data.error));
+        }
+      } catch {
+        // A file download has no document body.
+      }
+      window.setTimeout(() => frame.remove(), 1000);
+    };
+    document.body.appendChild(frame);
+    window.setTimeout(() => setZipNote((current) => (current === "Preparing zip…" ? "" : current)), 2500);
   }
 
   const cost = props.pendingCount * props.copies;
@@ -301,9 +309,10 @@ export default function ProcessView(props: {
       </div>
 
       {totalOutputs > 1 && (
-        <div className="flex justify-end">
-          <button type="button" disabled={zipping} onClick={downloadZip} className="text-[12px] text-[#c9bcff] disabled:opacity-40">
-            {zipping ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Download className="mr-1 inline h-3.5 w-3.5" />Download zip</>}
+        <div className="flex items-center justify-end gap-3">
+          {zipError ? <span className="text-[12px] text-red-300">{zipError}</span> : zipNote ? <span className="text-[12px] text-[#8a8ea3]">{zipNote}</span> : null}
+          <button type="button" onClick={downloadZip} className="text-[12px] text-[#c9bcff]">
+            <Download className="mr-1 inline h-3.5 w-3.5" />Download zip
           </button>
         </div>
       )}

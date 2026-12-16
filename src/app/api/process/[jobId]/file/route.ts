@@ -1,6 +1,6 @@
-import { readFile } from "fs/promises";
 import { NextRequest, NextResponse } from "next/server";
 import { canReadProcessJob, requestUserId } from "@/lib/process-access";
+import { fileResponse } from "@/lib/file-response";
 import { getProcessJob } from "@/lib/process-jobs";
 
 export const dynamic = "force-dynamic";
@@ -15,11 +15,5 @@ export async function GET(req: NextRequest, { params }: { params: { jobId: strin
   if (!(await canReadProcessJob(userId, job.userId))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const output = await readFile(job.outputPath);
-  return new NextResponse(output, {
-    headers: {
-      "Content-Type": "video/mp4",
-      "Content-Disposition": `attachment; filename="${job.filename}"`,
-    },
-  });
+  return fileResponse(job.outputPath, req, "video/mp4", job.filename);
 }

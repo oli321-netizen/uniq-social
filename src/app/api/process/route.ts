@@ -1102,7 +1102,7 @@ export async function POST(req: NextRequest) {
     const finishedDir = tmpDir;
     setTimeout(() => {
       if (finishedDir) rm(finishedDir, { recursive: true, force: true }).catch(() => {});
-    }, 30 * 60 * 1000);
+    }, 2 * 60 * 60 * 1000);
 
     // Log processing job + history
     try {
