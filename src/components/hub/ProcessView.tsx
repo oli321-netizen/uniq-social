@@ -223,23 +223,12 @@ export default function ProcessView(props: {
     }
     setZipError("");
     setZipNote("Preparing zip…");
-    const href = `/api/download-zip?jobs=${ids.map(encodeURIComponent).join(",")}`;
-    const frame = document.createElement("iframe");
-    frame.hidden = true;
-    frame.src = href;
-    frame.onload = () => {
-      try {
-        const data = JSON.parse(frame.contentDocument?.body?.textContent || "");
-        if (data?.error) {
-          setZipNote("");
-          setZipError(String(data.error));
-        }
-      } catch {
-        // A file download has no document body.
-      }
-      window.setTimeout(() => frame.remove(), 1000);
-    };
-    document.body.appendChild(frame);
+    const link = document.createElement("a");
+    link.href = `/api/download-zip?jobs=${ids.map(encodeURIComponent).join(",")}`;
+    link.download = "";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
     window.setTimeout(() => setZipNote((current) => (current === "Preparing zip…" ? "" : current)), 2500);
   }
 
@@ -297,7 +286,7 @@ export default function ProcessView(props: {
               {video.outputs?.map((output, index) => (
                 <span key={output.url} className="inline-flex items-center gap-2">
                   <button type="button" className="text-[12px] text-[#8a8ea3]" onClick={() => props.onPreview(video, index)}>Preview</button>
-                  <a href={output.url} download={output.filename} className="text-[12px] text-[#c9bcff]">Download{video.outputs && video.outputs.length > 1 ? ` ${index + 1}` : ""}</a>
+                  <a href={output.url.includes("?") ? `${output.url}&download=1` : `${output.url}?download=1`} download={output.filename} className="text-[12px] text-[#c9bcff]">Download{video.outputs && video.outputs.length > 1 ? ` ${index + 1}` : ""}</a>
                 </span>
               ))}
               {video.status === "pending" && (
