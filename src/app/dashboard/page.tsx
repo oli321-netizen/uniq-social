@@ -136,6 +136,7 @@ export default function Dashboard() {
   const [showProcessMore, setShowProcessMore] = useState(false);
   const [keyframeZoom, setKeyframeZoom] = useState(false);
   const [evolvedFlash, setEvolvedFlash] = useState(false);
+  const [glitchFlash, setGlitchFlash] = useState(false);
 
   // Captions state
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
@@ -366,6 +367,7 @@ export default function Dashboard() {
         } : {}),
         keyframeZoom,
         evolvedFlash,
+        glitchFlash,
       })
     );
     for (let attempt = 0; attempt <= retries; attempt++) {
@@ -630,6 +632,8 @@ export default function Dashboard() {
           setKeyframeZoom={setKeyframeZoom}
           evolvedFlash={evolvedFlash}
           setEvolvedFlash={setEvolvedFlash}
+          glitchFlash={glitchFlash}
+          setGlitchFlash={setGlitchFlash}
         />
       )}
 

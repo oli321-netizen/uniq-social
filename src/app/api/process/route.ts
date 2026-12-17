@@ -100,6 +100,7 @@ interface ProcessingConfig {
   pictureFlash?: boolean;
   keyframeZoom?: boolean;
   evolvedFlash?: boolean;
+  glitchFlash?: boolean;
   captions?: CaptionConfig;
 }
 
@@ -556,6 +557,7 @@ export async function POST(req: NextRequest) {
           spatialShift: true,
           firstFrameHammer: true,
           evolvedFlash: false,
+          glitchFlash: false,
         };
 
     const jobId = randomUUID();
@@ -977,6 +979,20 @@ export async function POST(req: NextRequest) {
       const flashContrast = parseFloat(rand(1.08, 1.18).toFixed(3));
       megaVfParts.push(
         `eq=brightness='if(between(t,${flashTime},${(flashTime + flashDur).toFixed(3)}),${flashBright},0)':contrast='if(between(t,${flashTime},${(flashTime + flashDur).toFixed(3)}),${flashContrast},1)'`
+      );
+    }
+
+    // Glitch flash — visible disruption that triggers rewatches.
+    // Brief washed-out flash + desaturation for ~3 frames at a random point.
+    // Not an image insertion — just pixel manipulation via eq filter.
+    // Viewer sees a quick "glitch", wonders what it was, rewatches → retention signal.
+    if (config.glitchFlash) {
+      const glitchTime = parseFloat(rand(1.0, Math.max(2.0, actualVideoDuration - 1.5)).toFixed(3));
+      const glitchDur = 0.1; // ~3 frames at 30fps
+      const glitchEnd = (glitchTime + glitchDur).toFixed(3);
+      // Spike brightness, crush saturation, bump contrast — looks like a camera flash / digital glitch
+      megaVfParts.push(
+        `eq=brightness='if(between(t,${glitchTime},${glitchEnd}),0.35,0)':contrast='if(between(t,${glitchTime},${glitchEnd}),1.4,1)':saturation='if(between(t,${glitchTime},${glitchEnd}),0.15,1)'`
       );
     }
 

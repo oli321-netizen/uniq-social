@@ -161,6 +161,8 @@ export default function ProcessView(props: {
   setKeyframeZoom: (value: boolean) => void;
   evolvedFlash: boolean;
   setEvolvedFlash: (value: boolean) => void;
+  glitchFlash: boolean;
+  setGlitchFlash: (value: boolean) => void;
 }) {
   const [zipNote, setZipNote] = useState("");
   const [zipError, setZipError] = useState("");
@@ -317,7 +319,8 @@ export default function ProcessView(props: {
 
       <div className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">
         <Toggle label="Zoom" on={props.keyframeZoom} onClick={() => props.setKeyframeZoom(!props.keyframeZoom)} />
-        <Toggle label="Evolved flash" detail="Brief brightness pulse — engagement boost" on={props.evolvedFlash} onClick={() => props.setEvolvedFlash(!props.evolvedFlash)} />
+        <Toggle label="Evolved flash" detail="Invisible brightness pulse — breaks hash" on={props.evolvedFlash} onClick={() => props.setEvolvedFlash(!props.evolvedFlash)} />
+        <Toggle label="Glitch flash" detail="Visible flash — triggers rewatches" on={props.glitchFlash} onClick={() => props.setGlitchFlash(!props.glitchFlash)} />
       </div>
 
       <details className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">
