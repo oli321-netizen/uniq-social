@@ -161,8 +161,10 @@ export default function ProcessView(props: {
   setKeyframeZoom: (value: boolean) => void;
   evolvedFlash: boolean;
   setEvolvedFlash: (value: boolean) => void;
-  glitchFlash: boolean;
-  setGlitchFlash: (value: boolean) => void;
+  pictureFlash: boolean;
+  setPictureFlash: (value: boolean) => void;
+  pictureFile: File | null;
+  setPictureFile: (file: File | null) => void;
 }) {
   const [zipNote, setZipNote] = useState("");
   const [zipError, setZipError] = useState("");
@@ -320,7 +322,25 @@ export default function ProcessView(props: {
       <div className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">
         <Toggle label="Zoom" on={props.keyframeZoom} onClick={() => props.setKeyframeZoom(!props.keyframeZoom)} />
         <Toggle label="Evolved flash" detail="Invisible brightness pulse — breaks hash" on={props.evolvedFlash} onClick={() => props.setEvolvedFlash(!props.evolvedFlash)} />
-        <Toggle label="Glitch flash" detail="Visible flash — triggers rewatches" on={props.glitchFlash} onClick={() => props.setGlitchFlash(!props.glitchFlash)} />
+        <div>
+          <Toggle label="Picture flash" detail="Inserts your image for 1 frame at a random point" on={props.pictureFlash} onClick={() => { if (props.pictureFlash) { props.setPictureFlash(false); props.setPictureFile(null); } else { props.setPictureFlash(true); } }} />
+          {props.pictureFlash && (
+            <div className="mt-1.5 ml-1">
+              {props.pictureFile ? (
+                <div className="flex items-center gap-2 text-[12px] text-[#8a8ea3]">
+                  <span className="truncate max-w-[140px]">{props.pictureFile.name}</span>
+                  <button type="button" className="text-red-400 hover:text-red-300 text-[11px]" onClick={() => props.setPictureFile(null)}>Remove</button>
+                </div>
+              ) : (
+                <label className="flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-dashed border-[#262a3c] px-2 py-1.5 text-[11px] text-[#8a8ea3] hover:border-purple-500/40 hover:text-[#c9cbd8] transition-colors">
+                  <Upload className="h-3 w-3" />
+                  Upload image (jpg/png/webp)
+                  <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) props.setPictureFile(f); }} />
+                </label>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       <details className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">

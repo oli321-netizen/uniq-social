@@ -136,7 +136,8 @@ export default function Dashboard() {
   const [showProcessMore, setShowProcessMore] = useState(false);
   const [keyframeZoom, setKeyframeZoom] = useState(false);
   const [evolvedFlash, setEvolvedFlash] = useState(false);
-  const [glitchFlash, setGlitchFlash] = useState(false);
+  const [pictureFlash, setPictureFlash] = useState(false);
+  const [pictureFile, setPictureFile] = useState<File | null>(null);
 
   // Captions state
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
@@ -367,9 +368,12 @@ export default function Dashboard() {
         } : {}),
         keyframeZoom,
         evolvedFlash,
-        glitchFlash,
+        pictureFlash: !!pictureFlash && !!pictureFile,
       })
     );
+    if (pictureFlash && pictureFile) {
+      formData.append("picture", pictureFile);
+    }
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         const res = await fetch("/api/process", {
@@ -632,8 +636,10 @@ export default function Dashboard() {
           setKeyframeZoom={setKeyframeZoom}
           evolvedFlash={evolvedFlash}
           setEvolvedFlash={setEvolvedFlash}
-          glitchFlash={glitchFlash}
-          setGlitchFlash={setGlitchFlash}
+          pictureFlash={pictureFlash}
+          setPictureFlash={setPictureFlash}
+          pictureFile={pictureFile}
+          setPictureFile={setPictureFile}
         />
       )}
 
