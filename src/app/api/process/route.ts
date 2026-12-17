@@ -987,7 +987,7 @@ export async function POST(req: NextRequest) {
     // Not an image insertion — just pixel manipulation via eq filter.
     // Viewer sees a quick "glitch", wonders what it was, rewatches → retention signal.
     if (config.glitchFlash) {
-      const glitchTime = parseFloat(rand(1.0, Math.max(2.0, actualVideoDuration - 1.5)).toFixed(3));
+      const glitchTime = parseFloat(rand(1.0, Math.max(2.0, concatVideoDur - 1.5)).toFixed(3));
       const glitchDur = 0.1; // ~3 frames at 30fps
       const glitchEnd = (glitchTime + glitchDur).toFixed(3);
       // Spike brightness, crush saturation, bump contrast — looks like a camera flash / digital glitch
