@@ -137,7 +137,7 @@ export default function Dashboard() {
   const [keyframeZoom, setKeyframeZoom] = useState(false);
   const [evolvedFlash, setEvolvedFlash] = useState(false);
   const [pictureFlash, setPictureFlash] = useState(false);
-  const [pictureFile, setPictureFile] = useState<File | null>(null);
+  const [pictureFiles, setPictureFiles] = useState<File[]>([]);
 
   // Captions state
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
@@ -368,11 +368,12 @@ export default function Dashboard() {
         } : {}),
         keyframeZoom,
         evolvedFlash,
-        pictureFlash: !!pictureFlash && !!pictureFile,
+        pictureFlash: !!pictureFlash && pictureFiles.length > 0,
       })
     );
-    if (pictureFlash && pictureFile) {
-      formData.append("picture", pictureFile);
+    if (pictureFlash && pictureFiles.length > 0) {
+      const pic = pictureFiles[copyIndex % pictureFiles.length];
+      formData.append("picture", pic);
     }
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
@@ -638,8 +639,8 @@ export default function Dashboard() {
           setEvolvedFlash={setEvolvedFlash}
           pictureFlash={pictureFlash}
           setPictureFlash={setPictureFlash}
-          pictureFile={pictureFile}
-          setPictureFile={setPictureFile}
+          pictureFiles={pictureFiles}
+          setPictureFiles={setPictureFiles}
         />
       )}
 
