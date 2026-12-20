@@ -159,8 +159,6 @@ export default function ProcessView(props: {
   hasVideos: boolean;
   keyframeZoom: boolean;
   setKeyframeZoom: (value: boolean) => void;
-  evolvedFlash: boolean;
-  setEvolvedFlash: (value: boolean) => void;
   pictureFlash: boolean;
   setPictureFlash: (value: boolean) => void;
   pictureFiles: File[];
@@ -321,7 +319,6 @@ export default function ProcessView(props: {
 
       <div className="rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2">
         <Toggle label="Zoom" on={props.keyframeZoom} onClick={() => props.setKeyframeZoom(!props.keyframeZoom)} />
-        <Toggle label="Evolved flash" detail="Invisible brightness pulse — breaks hash" on={props.evolvedFlash} onClick={() => props.setEvolvedFlash(!props.evolvedFlash)} />
         <div>
           <Toggle label="Picture flash" detail="Inserts your image for 1 frame at a random point" on={props.pictureFlash} onClick={() => { if (props.pictureFlash) { props.setPictureFlash(false); props.setPictureFiles([]); } else { props.setPictureFlash(true); } }} />
           {props.pictureFlash && (

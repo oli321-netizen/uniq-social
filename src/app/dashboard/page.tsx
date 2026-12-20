@@ -135,7 +135,6 @@ export default function Dashboard() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showProcessMore, setShowProcessMore] = useState(false);
   const [keyframeZoom, setKeyframeZoom] = useState(false);
-  const [evolvedFlash, setEvolvedFlash] = useState(false);
   const [pictureFlash, setPictureFlash] = useState(false);
   const [pictureFiles, setPictureFiles] = useState<File[]>([]);
 
@@ -367,7 +366,7 @@ export default function Dashboard() {
           },
         } : {}),
         keyframeZoom,
-        evolvedFlash,
+        evolvedFlash: false,
         pictureFlash: !!pictureFlash && pictureFiles.length > 0,
       })
     );
@@ -635,8 +634,6 @@ export default function Dashboard() {
           hasVideos={videos.length > 0}
           keyframeZoom={keyframeZoom}
           setKeyframeZoom={setKeyframeZoom}
-          evolvedFlash={evolvedFlash}
-          setEvolvedFlash={setEvolvedFlash}
           pictureFlash={pictureFlash}
           setPictureFlash={setPictureFlash}
           pictureFiles={pictureFiles}
