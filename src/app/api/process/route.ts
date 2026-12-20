@@ -1044,14 +1044,14 @@ export async function POST(req: NextRequest) {
     if (fcParts.length > 0) {
       await execAsync(
         `${inputArgs} -filter_complex "${fcParts.join(";")}" ${mapArgs} ` +
-          `${h264EncodeArgs({ crf: crfValue, preset: "medium", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "fast", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
           `-f mp4 -brand isom -movflags +faststart "${megaPath}"`,
         EXEC_OPTIONS
       );
     } else {
       await execAsync(
         `${inputArgs} ${mapArgs} -vf "${megaVfChain}" ` +
-          `${h264EncodeArgs({ crf: crfValue, preset: "medium", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "fast", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
           `-f mp4 -brand isom -movflags +faststart "${megaPath}"`,
         EXEC_OPTIONS
       );
