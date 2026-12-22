@@ -980,6 +980,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Safety crop — ensure no stray black padding pixels from border pad / spatial shift
+    megaVfParts.push(`crop=${origW}:${origH}`);
+
     // 4K upscale
     if (origW < 3840 && origH < 2160) {
       let scaledW: number, scaledH: number;
