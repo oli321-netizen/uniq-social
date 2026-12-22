@@ -293,7 +293,7 @@ async function insertPictureFrame(videoPath: string, imagePath: string, outputPa
   const width = evenDim(video.width);
   const height = evenDim(video.height);
   const rate = Number(fps.toFixed(3));
-  const graph = `[0:v]format=yuv420p,select='lt(n,${frame})',setpts=PTS-STARTPTS[pre];[0:v]format=yuv420p,select='gt(n,${frame})',setpts=PTS-STARTPTS[post];[1:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one];[pre][one][post]concat=n=3:v=1:a=0,format=yuv420p[v]`;
+  const graph = `[0:v]format=yuv420p,select='lt(n,${frame})',setpts=PTS-STARTPTS[pre];[0:v]format=yuv420p,select='gt(n,${frame})',setpts=PTS-STARTPTS[post];[1:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,format=yuv420p,fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one];[pre][one][post]concat=n=3:v=1:a=0,format=yuv420p[v]`;
   const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
   await execAsync(
     `ffmpeg -y -i "${videoPath}" -i "${imagePath}" -filter_complex "${graph}" -map "[v]" ${audioMap} ` +
