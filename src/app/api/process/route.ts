@@ -573,7 +573,7 @@ export async function POST(req: NextRequest) {
       if (!picture || picture.size <= 0) {
         throw new Error("Add a jpg, png, or webp for picture flash.");
       }
-      if (picture.size > 10 * 1024 * 1024) throw new Error("Picture must be 10 MB or smaller.");
+      if (picture.size > 25 * 1024 * 1024) throw new Error("Picture must be 25 MB or smaller.");
       const mime = picture.type.toLowerCase();
       const mimeOk = mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
       const nameOk = /\.(jpe?g|png|webp)$/i.test(picture.name);
