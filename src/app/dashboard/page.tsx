@@ -349,10 +349,33 @@ export default function Dashboard() {
   const processVideo = async (vid: VideoFile, copyIndex: number, retries = 2): Promise<{ url: string; filename: string }> => {
     const formData = new FormData();
     formData.append("video", vid.file);
+
+    // Randomise visible edits per copy so each feels like a different manual edit.
+    // Picture flash: always ON (anchor edit). All invisible anti-detection: always ON.
+    // Visible edits (zoom, mirror, first-frame hammer, slow-mo, filter): randomly ON/OFF per copy.
+    const isSingleCopy = copies <= 1;
+    const coinFlip = () => Math.random() > 0.5;
+
+    // For single copy, use user's settings as-is. For multiple copies, randomise visible edits.
+    const copyMirror = isSingleCopy ? editSettings.mirror : coinFlip();
+    const copyZoomMin = isSingleCopy ? editSettings.zoomMin : (coinFlip() ? editSettings.zoomMin : 0);
+    const copyZoomMax = isSingleCopy ? editSettings.zoomMax : (copyZoomMin > 0 ? editSettings.zoomMax : 0);
+    const copyFirstFrameHammer = isSingleCopy ? editSettings.firstFrameHammer : coinFlip();
+    const copySlowMo = isSingleCopy ? false : coinFlip();
+    const copySubtleFilter = isSingleCopy ? false : coinFlip();
+    const copyKeyframeZoom = isSingleCopy ? keyframeZoom : (keyframeZoom && coinFlip());
+
     formData.append(
       "config",
       JSON.stringify({
         ...editSettings,
+        // Override visible edits with per-copy randomised values
+        mirror: copyMirror,
+        zoomMin: copyZoomMin,
+        zoomMax: copyZoomMax,
+        firstFrameHammer: copyFirstFrameHammer,
+        slowMoSection: copySlowMo,
+        subtleFilter: copySubtleFilter,
         metadata: metadata.length === 1 ? metadata[0] : metadata,
         ...(captionsEnabled && captionWords.length > 0 ? {
           captions: {
@@ -365,7 +388,7 @@ export default function Dashboard() {
             allCaps: captionAllCaps,
           },
         } : {}),
-        keyframeZoom,
+        keyframeZoom: copyKeyframeZoom,
         evolvedFlash: false,
         pictureFlash: !!pictureFlash && pictureFiles.length > 0,
       })

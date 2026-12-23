@@ -100,6 +100,8 @@ interface ProcessingConfig {
   pictureFlash?: boolean;
   keyframeZoom?: boolean;
   evolvedFlash?: boolean;
+  slowMoSection?: boolean;
+  subtleFilter?: boolean;
   captions?: CaptionConfig;
 }
 
@@ -171,18 +173,18 @@ function buildMetadataProfile(profileName: string): { format: string[]; video: s
           "-metadata", "minor_version=512",
         ],
         video: [
-          "-metadata:s:v", "handler_name=VideoHandler",
+          "-metadata:s:v", "handler_name=Core Media Video",
           "-metadata:s:v", `creation_time=${creationTime}`,
           "-metadata:s:v", "language=und",
           "-metadata:s:v", "vendor_id=[0][0][0][0]",
         ],
         audio: [
-          "-metadata:s:a", "handler_name=SoundHandler",
+          "-metadata:s:a", "handler_name=Core Media Audio",
           "-metadata:s:a", `creation_time=${creationTime}`,
           "-metadata:s:a", "language=und",
           "-metadata:s:a", "vendor_id=[0][0][0][0]",
         ],
-        brand: "isom",
+        brand: "mp42",
       };
     }
 
@@ -556,6 +558,8 @@ export async function POST(req: NextRequest) {
           spatialShift: true,
           firstFrameHammer: true,
           evolvedFlash: false,
+          slowMoSection: false,
+          subtleFilter: false,
         };
 
     const jobId = randomUUID();
@@ -650,9 +654,10 @@ export async function POST(req: NextRequest) {
     const brightnessDelta = parseFloat(rand(-0.03, 0.03).toFixed(4));
     const contrastDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
     const saturationDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
-    // Quality-first CRF: 12-15 produces higher bitrate output closer to CapCut quality.
-    // Instagram's quality classifier scores higher bitrate content higher → more push.
-    const crfValue = Math.floor(rand(12, 16));
+    // Lean CRF: CapCut exports tiny files (~1.6 Mbps) that Instagram barely re-compresses.
+    // Bloated high-bitrate files get crushed by IG's re-encoder → worse quality on feed.
+    // CRF 18-22 produces moderate bitrate at native resolution — close to CapCut output.
+    const crfValue = Math.floor(rand(18, 23));
     const gopSize = Math.floor(rand(24, 72));
     // Anti-detection: hue shift — ±3° colour rotation alters frame colour hashes
     const hueRotation = config.hueShift ? parseFloat(rand(-3, 3).toFixed(2)) : 0;
@@ -771,6 +776,12 @@ export async function POST(req: NextRequest) {
       vf += `,scale=${evenTmpW}:${evenTmpH}:flags=lanczos,scale=${origW}:${origH}:flags=lanczos`;
     }
 
+    // Slow-mo section: pick one random segment to slow to 0.9x
+    // This makes it feel like a manual CapCut edit (they'd slow a small section to 0.9x)
+    const slowMoSegIndex = config.slowMoSection && segments.length > 1
+      ? Math.floor(rand(0, segments.length))
+      : -1;
+
     // === SPEED OPTIMISATION 1: Process segments in PARALLEL (3 at a time) ===
     updateProcessJob(jobId, { progress: 10, stage: "Splitting & encoding segments" });
     const segFiles: string[] = new Array(segments.length);
@@ -785,12 +796,14 @@ export async function POST(req: NextRequest) {
         const window = sourceWindowFilters(srcStart, isLast ? null : srcEnd);
 
         // === SPEED OPTIMISATION 2: Use veryfast preset (not ultrafast — ultrafast disables CABAC/B-frames, making profile effectively Constrained Baseline) with randomised CRF/GOP ===
-        const speedVf = speedFactor !== 1.0 ? `,setpts=${(1 / speedFactor).toFixed(6)}*PTS` : "";
+        // Slow-mo: if this is the chosen segment, combine 0.9x with the existing speed factor
+        const segSpeed = i === slowMoSegIndex ? speedFactor * 0.9 : speedFactor;
+        const speedVf = segSpeed !== 1.0 ? `,setpts=${(1 / segSpeed).toFixed(6)}*PTS` : "";
         const videoFilter = ensureYuv420(`${window.video},${vf}${speedVf}`);
 
         // Build audio filter chain. Trim in source time first, then pitch and speed.
         const afFilters: string[] = [window.audio];
-        const audioTempo = speedFactor / (audioPitchFactor !== 1.0 ? audioPitchFactor : 1);
+        const audioTempo = segSpeed / (audioPitchFactor !== 1.0 ? audioPitchFactor : 1);
         if (audioPitchFactor !== 1.0) {
           afFilters.push(`asetrate=${audioRate}*${audioPitchFactor.toFixed(4)}`);
           afFilters.push(`aresample=${audioRate}`);
@@ -966,6 +979,34 @@ export async function POST(req: NextRequest) {
       megaVfParts.push(`select='if(lt(n\\,2),1,1)'`, `hue=h='if(lt(t,0.08),${hueShift},0)'`);
     }
 
+    // Subtle filter — very slight colour mood shift (~9% strength).
+    // CapCut users apply a filter at 9% — barely visible but changes pixel data enough
+    // to break perceptual hashing between copies. Uses colorchannelmixer for compatibility.
+    if (config.subtleFilter) {
+      const filterStyle = pickRandom(["warm", "cool", "vintage"]);
+      const s = 0.09; // 9% strength
+      switch (filterStyle) {
+        case "warm":
+          // Warm tint — slight red/green boost, slight blue cut
+          megaVfParts.push(
+            `colorchannelmixer=rr=${(1 + 0.04 * s).toFixed(4)}:gg=${(1 + 0.02 * s).toFixed(4)}:bb=${(1 - 0.03 * s).toFixed(4)}`
+          );
+          break;
+        case "cool":
+          // Cool tint — slight blue boost, slight red cut
+          megaVfParts.push(
+            `colorchannelmixer=rr=${(1 - 0.03 * s).toFixed(4)}:gg=${(1 + 0.01 * s).toFixed(4)}:bb=${(1 + 0.04 * s).toFixed(4)}`
+          );
+          break;
+        case "vintage":
+          // Vintage — slight desaturation via cross-channel bleed + warm shadow
+          megaVfParts.push(
+            `colorchannelmixer=rr=${(1 - 0.02 * s).toFixed(4)}:rg=${(0.02 * s).toFixed(4)}:gg=${(1 - 0.01 * s).toFixed(4)}:bb=${(1 - 0.03 * s).toFixed(4)}:br=${(0.01 * s).toFixed(4)}`
+          );
+          break;
+      }
+    }
+
     // Evolved flash — brief brightness pulse at a random point in the video.
     // Not a frame insertion (which Instagram now detects) but a smooth 4-frame
     // brightness/contrast spike that creates a pattern interrupt → viewer rewatches
@@ -983,20 +1024,9 @@ export async function POST(req: NextRequest) {
     // Safety crop — ensure no stray black padding pixels from border pad / spatial shift
     megaVfParts.push(`crop=${origW}:${origH}`);
 
-    // 4K upscale
-    if (origW < 3840 && origH < 2160) {
-      let scaledW: number, scaledH: number;
-      if (origW / origH >= 16 / 9) {
-        scaledW = 3840;
-        scaledH = Math.round((3840 / origW) * origH);
-      } else {
-        scaledH = 3840;
-        scaledW = Math.round((3840 / origH) * origW);
-      }
-      scaledW = scaledW - (scaledW % 2);
-      scaledH = scaledH - (scaledH % 2);
-      megaVfParts.push(`scale=${scaledW}:${scaledH}:flags=bilinear`);
-    }
+    // Keep original resolution — CapCut exports at native res (e.g. 464x848).
+    // Instagram's re-encoder crushes massive 4K files, making quality WORSE.
+    // Lean files (small res, moderate bitrate) get minimal re-compression → better quality on feed.
 
     // Final format conversion
     megaVfParts.push("format=yuv420p", "setsar=1");
@@ -1047,14 +1077,14 @@ export async function POST(req: NextRequest) {
     if (fcParts.length > 0) {
       await execAsync(
         `${inputArgs} -filter_complex "${fcParts.join(";")}" ${mapArgs} ` +
-          `${h264EncodeArgs({ crf: crfValue, preset: "fast", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "fast", fps: 30 })} -colorspace bt709 -color_trc bt709 -color_primaries bt709 -threads 8 ${audioEncodeArgs} ` +
           `-f mp4 -brand isom -movflags +faststart "${megaPath}"`,
         EXEC_OPTIONS
       );
     } else {
       await execAsync(
         `${inputArgs} ${mapArgs} -vf "${megaVfChain}" ` +
-          `${h264EncodeArgs({ crf: crfValue, preset: "fast", fps: 30 })} -threads 8 ${audioEncodeArgs} ` +
+          `${h264EncodeArgs({ crf: crfValue, preset: "fast", fps: 30 })} -colorspace bt709 -color_trc bt709 -color_primaries bt709 -threads 8 ${audioEncodeArgs} ` +
           `-f mp4 -brand isom -movflags +faststart "${megaPath}"`,
         EXEC_OPTIONS
       );
