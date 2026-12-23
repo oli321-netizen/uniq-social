@@ -102,6 +102,7 @@ interface ProcessingConfig {
   evolvedFlash?: boolean;
   slowMoSection?: boolean;
   subtleFilter?: boolean;
+  trimEnd?: number;
   captions?: CaptionConfig;
 }
 
@@ -722,9 +723,10 @@ export async function POST(req: NextRequest) {
 
     // Random parameters
     const startTrim = Math.min(parseFloat(rand(config.trimMin, config.trimMax).toFixed(3)), Math.max(0, mediaEnd - 0.4));
+    const endTrim = config.trimEnd ? Math.min(config.trimEnd, 0.15) : 0; // tiny trim off the end (max 0.15s)
     const zoomPct = parseFloat(rand(config.zoomMin, config.zoomMax).toFixed(2));
-    // Trim only the opening. The tail stays so speech is not cut off mid-sentence.
-    const effectiveDuration = Math.max(0.2, mediaEnd - startTrim);
+    // Trim opening and optionally a tiny bit off the end
+    const effectiveDuration = Math.max(0.2, mediaEnd - startTrim - endTrim);
 
     // Generate random cut points in the middle, never in the closing words
     const numCuts = Math.floor(rand(config.cutsMin, config.cutsMax + 1));

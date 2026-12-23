@@ -360,9 +360,12 @@ export default function Dashboard() {
     const copyMirror = isSingleCopy ? editSettings.mirror : coinFlip();
     const copyZoomMin = isSingleCopy ? editSettings.zoomMin : (coinFlip() ? editSettings.zoomMin : 0);
     const copyZoomMax = isSingleCopy ? editSettings.zoomMax : (copyZoomMin > 0 ? editSettings.zoomMax : 0);
-    const copyFirstFrameHammer = isSingleCopy ? editSettings.firstFrameHammer : coinFlip();
+    // First-frame hammer is anti-detection — always ON, never randomised
     const copySlowMo = isSingleCopy ? false : coinFlip();
     const copySubtleFilter = isSingleCopy ? false : coinFlip();
+    // Tiny random trim: 0.05-0.15s off start and end per copy so each has different length
+    const copyTrimStart = isSingleCopy ? editSettings.trimMin : parseFloat((Math.random() * 0.1 + 0.05).toFixed(3));
+    const copyTrimEnd = isSingleCopy ? 0 : parseFloat((Math.random() * 0.1 + 0.05).toFixed(3));
     const copyKeyframeZoom = isSingleCopy ? keyframeZoom : (keyframeZoom && coinFlip());
 
     formData.append(
@@ -373,9 +376,12 @@ export default function Dashboard() {
         mirror: copyMirror,
         zoomMin: copyZoomMin,
         zoomMax: copyZoomMax,
-        firstFrameHammer: copyFirstFrameHammer,
+        firstFrameHammer: true,
         slowMoSection: copySlowMo,
         subtleFilter: copySubtleFilter,
+        trimMin: copyTrimStart,
+        trimMax: copyTrimStart,
+        trimEnd: copyTrimEnd,
         metadata: metadata.length === 1 ? metadata[0] : metadata,
         ...(captionsEnabled && captionWords.length > 0 ? {
           captions: {
