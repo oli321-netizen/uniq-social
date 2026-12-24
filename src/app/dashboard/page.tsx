@@ -400,8 +400,16 @@ export default function Dashboard() {
       })
     );
     if (pictureFlash && pictureFiles.length > 0) {
-      const pic = pictureFiles[copyIndex % pictureFiles.length];
-      formData.append("picture", pic);
+      // Send up to 2 picture files per copy for double flash
+      // Distribute images from the pool so each copy gets different ones where possible
+      const pic1 = pictureFiles[copyIndex % pictureFiles.length];
+      formData.append("picture0", pic1);
+      if (pictureFiles.length > 1) {
+        // Pick a second image different from the first
+        const pic2idx = (copyIndex + 1) % pictureFiles.length;
+        const pic2 = pictureFiles[pic2idx];
+        formData.append("picture1", pic2);
+      }
     }
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {

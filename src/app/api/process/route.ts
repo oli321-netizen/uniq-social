@@ -270,7 +270,13 @@ function getMetadataArgs(profile: MetadataProfile | MetadataProfile[]): { args: 
 }
 
 
-async function insertPictureFrame(videoPath: string, imagePath: string, outputPath: string, crf: number) {
+async function insertPictureFrames(
+  videoPath: string,
+  imagePaths: string[],
+  outputPath: string,
+  crf: number,
+  mirrorFlash: boolean
+) {
   const { stdout } = await execAsync(
     `ffprobe -v quiet -print_format json -show_format -show_streams "${videoPath}"`,
     EXEC_OPTIONS
@@ -292,18 +298,53 @@ async function insertPictureFrame(videoPath: string, imagePath: string, outputPa
   const last = total - 1;
   const lo = Math.min(last, Math.max(0, Math.ceil(last * 0.15)));
   const hi = Math.max(lo, Math.min(last, Math.floor(last * 0.85)));
-  const frame = lo + Math.floor(Math.random() * (hi - lo + 1));
   const width = evenDim(video.width);
   const height = evenDim(video.height);
   const rate = Number(fps.toFixed(3));
-  const graph = `[0:v]format=yuv420p,select='lt(n,${frame})',setpts=PTS-STARTPTS[pre];[0:v]format=yuv420p,select='gt(n,${frame})',setpts=PTS-STARTPTS[post];[1:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,format=yuv420p,fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one];[pre][one][post]concat=n=3:v=1:a=0,format=yuv420p[v]`;
-  const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
-  await execAsync(
-    `ffmpeg -y -i "${videoPath}" -i "${imagePath}" -filter_complex "${graph}" -map "[v]" ${audioMap} ` +
-      `${h264EncodeArgs({ crf, tune: "zerolatency" })} -movflags +faststart "${outputPath}"`,
-    EXEC_OPTIONS
-  );
-  return frame;
+
+  // Pick frame positions for each flash — ensure they're well separated
+  const frames: number[] = [];
+  for (let i = 0; i < imagePaths.length; i++) {
+    let f: number;
+    let attempts = 0;
+    do {
+      f = lo + Math.floor(Math.random() * (hi - lo + 1));
+      attempts++;
+    } while (
+      frames.some((existing) => Math.abs(existing - f) < Math.max(10, Math.round(total * 0.1))) &&
+      attempts < 50
+    );
+    frames.push(f);
+  }
+  frames.sort((a, b) => a - b);
+
+  // Insert frames one at a time (each pass adds 1 frame, shifting subsequent positions)
+  let current = videoPath;
+  const insertedFrames: number[] = [];
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i] + i; // offset by previously inserted frames
+    const imgPath = imagePaths[i];
+    const shouldMirror = mirrorFlash && Math.random() > 0.5;
+    const mirrorFilter = shouldMirror ? "hflip," : "";
+    const tmpOut = i < frames.length - 1
+      ? outputPath.replace(/\.mp4$/, `_flash${i}.mp4`)
+      : outputPath;
+    const graph = [
+      `[0:v]format=yuv420p,select='lt(n,${frame})',setpts=PTS-STARTPTS[pre]`,
+      `[0:v]format=yuv420p,select='gt(n,${frame})',setpts=PTS-STARTPTS[post]`,
+      `[1:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,${mirrorFilter}format=yuv420p,fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one]`,
+      `[pre][one][post]concat=n=3:v=1:a=0,format=yuv420p[v]`,
+    ].join(";");
+    const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
+    await execAsync(
+      `ffmpeg -y -i "${current}" -i "${imgPath}" -filter_complex "${graph}" -map "[v]" ${audioMap} ` +
+        `${h264EncodeArgs({ crf, tune: "zerolatency" })} -movflags +faststart "${tmpOut}"`,
+      EXEC_OPTIONS
+    );
+    current = tmpOut;
+    insertedFrames.push(frames[i]);
+  }
+  return insertedFrames;
 }
 
 async function applyPunchZooms(videoPath: string, outputPath: string, crf: number) {
@@ -572,20 +613,31 @@ export async function POST(req: NextRequest) {
     const buffer = Buffer.from(await file.arrayBuffer());
     await writeFile(inputPath, buffer);
 
-    let picturePath = "";
+    const picturePaths: string[] = [];
     if (config.pictureFlash) {
-      const picture = asUpload(formData.get("picture"));
-      if (!picture || picture.size <= 0) {
+      // Accept multiple picture files (picture0, picture1, or legacy "picture")
+      const pictureUploads: UploadPart[] = [];
+      const legacy = asUpload(formData.get("picture"));
+      if (legacy && legacy.size > 0) pictureUploads.push(legacy);
+      for (let pi = 0; pi < 10; pi++) {
+        const pic = asUpload(formData.get(`picture${pi}`));
+        if (pic && pic.size > 0) pictureUploads.push(pic);
+      }
+      if (pictureUploads.length === 0) {
         throw new Error("Add a jpg, png, or webp for picture flash.");
       }
-      if (picture.size > 25 * 1024 * 1024) throw new Error("Picture must be 25 MB or smaller.");
-      const mime = picture.type.toLowerCase();
-      const mimeOk = mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
-      const nameOk = /\.(jpe?g|png|webp)$/i.test(picture.name);
-      if (!mimeOk || !nameOk) throw new Error("Picture must be a jpg, png, or webp.");
-      const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
-      picturePath = path.join(tmpDir, `flash${ext}`);
-      await writeFile(picturePath, Buffer.from(await picture.arrayBuffer()));
+      for (let pi = 0; pi < pictureUploads.length; pi++) {
+        const picture = pictureUploads[pi];
+        if (picture.size > 25 * 1024 * 1024) throw new Error("Picture must be 25 MB or smaller.");
+        const mime = picture.type.toLowerCase();
+        const mimeOk = mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
+        const nameOk = /\.(jpe?g|png|webp)$/i.test(picture.name);
+        if (!mimeOk || !nameOk) throw new Error("Picture must be a jpg, png, or webp.");
+        const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
+        const pPath = path.join(tmpDir, `flash${pi}${ext}`);
+        await writeFile(pPath, Buffer.from(await picture.arrayBuffer()));
+        picturePaths.push(pPath);
+      }
     }
 
     createProcessJob(jobId, userId);
@@ -1095,11 +1147,12 @@ export async function POST(req: NextRequest) {
 
     // Picture flash stays separate (uses filter_complex with concat)
     updateProcessJob(jobId, { progress: 80, stage: "Adding effects" });
-    if (picturePath) {
+    if (picturePaths.length > 0) {
       const flashed = path.join(tmpDir, "output_flash.mp4");
-      const frame = await insertPictureFrame(finalOutputPath, picturePath, flashed, crfValue);
+      const mirrorRandom = true; // randomly mirror some flash images per copy
+      const frames = await insertPictureFrames(finalOutputPath, picturePaths, flashed, crfValue, mirrorRandom);
       finalOutputPath = flashed;
-      console.info(`[process] picture flash frame ${frame}`);
+      console.info(`[process] picture flash frames ${frames.join(", ")}`);
     }
 
     // Keyframe zoom stays separate (uses filter_complex with zoompan)
