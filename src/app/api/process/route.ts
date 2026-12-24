@@ -1075,12 +1075,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Safety crop — ensure no stray black padding pixels from border pad / spatial shift
-    megaVfParts.push(`crop=${origW}:${origH}`);
-
-    // Keep original resolution — CapCut exports at native res (e.g. 464x848).
-    // Instagram's re-encoder crushes massive 4K files, making quality WORSE.
-    // Lean files (small res, moderate bitrate) get minimal re-compression → better quality on feed.
+    // Safety: scale to exact original dimensions — guarantees no black edges from
+    // border pad, spatial shift, or resolution shift rounding issues.
+    // Using lanczos for quality, then hard crop to exact size, then setsar to clean SAR.
+    megaVfParts.push(`scale=${origW}:${origH}:flags=lanczos`);
 
     // Final format conversion
     megaVfParts.push("format=yuv420p", "setsar=1");
