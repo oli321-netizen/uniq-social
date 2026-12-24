@@ -400,13 +400,13 @@ export default function Dashboard() {
       })
     );
     if (pictureFlash && pictureFiles.length > 0) {
-      // Send up to 2 picture files per copy for double flash
-      // Distribute images from the pool so each copy gets different ones where possible
+      // Each copy gets its own image from the pool
       const pic1 = pictureFiles[copyIndex % pictureFiles.length];
       formData.append("picture0", pic1);
-      if (pictureFiles.length > 1) {
-        // Pick a second image different from the first
-        const pic2idx = (copyIndex + 1) % pictureFiles.length;
+      // Coin flip: ~40% chance of a second flash per copy
+      if (Math.random() < 0.4) {
+        // Pick a random second image from the pool (can reuse — backend will mirror it)
+        const pic2idx = Math.floor(Math.random() * pictureFiles.length);
         const pic2 = pictureFiles[pic2idx];
         formData.append("picture1", pic2);
       }
