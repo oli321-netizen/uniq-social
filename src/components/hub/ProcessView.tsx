@@ -2,6 +2,7 @@
 
 import { useState, type DragEvent, type RefObject } from "react";
 import { Download, Loader2, Upload } from "lucide-react";
+import FlashGallery from "./FlashGallery";
 
 export type ProcessorSettings = {
   trimMin: number;
@@ -322,9 +323,11 @@ export default function ProcessView(props: {
         <div>
           <Toggle label="Picture flash" detail="Inserts your image for 1 frame at a random point" on={props.pictureFlash} onClick={() => { if (props.pictureFlash) { props.setPictureFlash(false); props.setPictureFiles([]); } else { props.setPictureFlash(true); } }} />
           {props.pictureFlash && (
-            <div className="mt-1.5 ml-1 space-y-1">
+            <div className="mt-1.5 ml-1 space-y-2">
+              {/* Selected images for this batch */}
               {props.pictureFiles.length > 0 && (
                 <div className="space-y-0.5">
+                  <p className="text-[10px] text-[#6a6e83] mb-1">Selected for this batch:</p>
                   {props.pictureFiles.map((f, i) => (
                     <div key={`${f.name}-${i}`} className="flex items-center gap-2 text-[12px] text-[#8a8ea3]">
                       <span className="truncate max-w-[140px]">{f.name}</span>
@@ -333,13 +336,19 @@ export default function ProcessView(props: {
                   ))}
                 </div>
               )}
+              {/* Upload new */}
               <label className="flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-dashed border-[#262a3c] px-2 py-1.5 text-[11px] text-[#8a8ea3] hover:border-purple-500/40 hover:text-[#c9cbd8] transition-colors">
                 <Upload className="h-3 w-3" />
                 {props.pictureFiles.length === 0 ? "Upload images (jpg/png/webp)" : "Add more"}
                 <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={(e) => { const files = Array.from(e.target.files || []); if (files.length > 0) props.setPictureFiles([...props.pictureFiles, ...files]); e.target.value = ""; }} />
               </label>
+              {/* Saved gallery */}
+              <FlashGallery
+                selectedFiles={props.pictureFiles}
+                onAddFiles={(files) => props.setPictureFiles([...props.pictureFiles, ...files])}
+              />
               {props.pictureFiles.length > 1 && (
-                <p className="text-[10px] text-[#6a6e83]">Each copy gets a different image</p>
+                <p className="text-[10px] text-[#6a6e83]">Each copy gets a different image — some may get a double flash</p>
               )}
             </div>
           )}

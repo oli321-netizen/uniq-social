@@ -47,6 +47,7 @@ model User {
   notificationSetting   NotificationSetting?
   hookProjects          HookProject[]
   editorTemplates       EditorTemplate[]
+  flashImages           FlashImage[]
 }
 
 model PasswordReset {
@@ -407,6 +408,21 @@ model ScheduledPush {
   createdAt DateTime         @default(now())
 
   @@index([userId])
+}
+
+model FlashImage {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  teamId    String?
+  name      String
+  mimeType  String
+  data      Bytes
+  size      Int
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([teamId])
 }
 
 model ActivityLog {
