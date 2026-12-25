@@ -16,8 +16,6 @@ export async function GET(req: NextRequest) {
   const userId = await getUserId(req);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { teamId: true } });
-
   const images = await prisma.flashImage.findMany({
     where: { userId },
     select: {
