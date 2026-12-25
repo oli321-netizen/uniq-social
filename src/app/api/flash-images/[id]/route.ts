@@ -17,12 +17,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!userId) return new NextResponse("Unauthorized", { status: 401 });
 
   const { id } = await params;
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { teamId: true } });
 
   const image = await prisma.flashImage.findFirst({
-    where: user?.teamId
-      ? { id, OR: [{ userId }, { teamId: user.teamId }] }
-      : { id, userId },
+    where: { id, userId },
   });
 
   if (!image) return new NextResponse("Not found", { status: 404 });

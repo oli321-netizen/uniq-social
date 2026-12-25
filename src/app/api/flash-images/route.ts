@@ -19,9 +19,7 @@ export async function GET(req: NextRequest) {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { teamId: true } });
 
   const images = await prisma.flashImage.findMany({
-    where: user?.teamId
-      ? { OR: [{ userId }, { teamId: user.teamId }] }
-      : { userId },
+    where: { userId },
     select: {
       id: true,
       name: true,
