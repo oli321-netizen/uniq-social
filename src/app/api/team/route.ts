@@ -147,10 +147,10 @@ async function inviteMember(userId: string, body: { email?: string; credits?: nu
     return NextResponse.json({ error: "An invite is already pending for this email" }, { status: 400 });
   }
 
-  // Max 10 members per team
+  // Max 50 members per team
   const memberCount = await prisma.user.count({ where: { teamId: user.teamId } });
-  if (memberCount >= 10) {
-    return NextResponse.json({ error: "Maximum 10 team members allowed" }, { status: 400 });
+  if (memberCount >= 50) {
+    return NextResponse.json({ error: "Maximum 50 team members allowed" }, { status: 400 });
   }
 
   const team = await prisma.team.findUnique({ where: { id: user.teamId } });
