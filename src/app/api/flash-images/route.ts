@@ -3,6 +3,10 @@ import { getServerSession } from "next-auth";
 import { getToken } from "next-auth/jwt";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { writeFile, mkdir, unlink } from "fs/promises";
+import path from "path";
+
+const GALLERY_DIR = "/data/flash-gallery";
 
 async function getUserId(req: NextRequest): Promise<string | null> {
   const session = await getServerSession(authOptions);
@@ -59,16 +63,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Maximum 20 images. Delete some to upload more." }, { status: 400 });
   }
 
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { teamId: true } });
-  const buffer = Buffer.from(await file.arrayBuffer());
-
+  // Save file to disk instead of database for speed
+  const userDir = path.join(GALLERY_DIR, userId);
+  await mkdir(userDir, { recursive: true });
+  const ext = /\.png$/i.test(file.name) ? ".png" : /\.webp$/i.test(file.name) ? ".webp" : ".jpg";
   const image = await prisma.flashImage.create({
     data: {
       userId,
-      teamId: user?.teamId || null,
+      teamId: null,
       name: file.name,
       mimeType: mime,
-      data: buffer,
+      data: Buffer.alloc(0), // no longer storing binary in DB
       size: file.size,
     },
     select: {
@@ -80,6 +85,11 @@ export async function POST(req: NextRequest) {
       userId: true,
     },
   });
+
+  // Stream to disk
+  const filePath = path.join(userDir, `${image.id}${ext}`);
+  const buffer = Buffer.from(await file.arrayBuffer());
+  await writeFile(filePath, buffer);
 
   return NextResponse.json({ image });
 }
@@ -97,5 +107,12 @@ export async function DELETE(req: NextRequest) {
   if (!image) return NextResponse.json({ error: "Image not found" }, { status: 404 });
 
   await prisma.flashImage.delete({ where: { id } });
+
+  // Remove file from disk
+  const userDir = path.join(GALLERY_DIR, userId);
+  for (const ext of [".jpg", ".png", ".webp"]) {
+    try { await unlink(path.join(userDir, `${id}${ext}`)); } catch { /* may not exist */ }
+  }
+
   return NextResponse.json({ ok: true });
 }
