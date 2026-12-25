@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { writeFile, mkdir, rm } from "fs/promises";
 import { exec } from "child_process";
 import { promisify } from "util";
+import { Readable } from "stream";
+import { pipeline } from "stream/promises";
+import { createWriteStream } from "fs";
 import path from "path";
 import { randomUUID, createHash } from "crypto";
 import { getServerSession } from "next-auth";
@@ -15,6 +18,14 @@ import { ensureYuv420, evenDim, h264EncodeArgs } from "@/lib/h264-encode";
 import { mediaEndSeconds, packetEndFromCsv, planKeptSegments, protectedVoiceChain, sourceWindowFilters, videoHoldSeconds } from "@/lib/timeline";
 import { withFfmpegSlot } from "@/lib/ffmpeg-slot";
 import { createProcessJob, updateProcessJob } from "@/lib/process-jobs";
+
+/** Stream a Web API File/Blob to disk without buffering in memory */
+async function streamToDisk(file: { stream: () => ReadableStream<Uint8Array> }, dest: string): Promise<void> {
+  const webStream = file.stream();
+  const nodeReadable = Readable.fromWeb(webStream as Parameters<typeof Readable.fromWeb>[0]);
+  const ws = createWriteStream(dest);
+  await pipeline(nodeReadable, ws);
+}
 
 const rawExec = promisify(exec);
 function execAsync(command: string, options?: { maxBuffer?: number }) {
@@ -143,6 +154,7 @@ function rand(min: number, max: number): number {
 
 type UploadPart = {
   arrayBuffer: () => Promise<ArrayBuffer>;
+  stream: () => ReadableStream<Uint8Array>;
   size: number;
   type: string;
   name: string;
@@ -150,10 +162,11 @@ type UploadPart = {
 
 function asUpload(value: unknown): UploadPart | null {
   if (value == null || typeof value === "string" || typeof value !== "object") return null;
-  const record = value as { arrayBuffer?: unknown; size?: unknown; type?: unknown; name?: unknown };
+  const record = value as { arrayBuffer?: unknown; stream?: unknown; size?: unknown; type?: unknown; name?: unknown };
   if (typeof record.arrayBuffer !== "function" || typeof record.size !== "number" || typeof record.type !== "string") return null;
   return {
     arrayBuffer: record.arrayBuffer.bind(record) as () => Promise<ArrayBuffer>,
+    stream: (typeof record.stream === "function" ? record.stream.bind(record) : () => new ReadableStream()) as () => ReadableStream<Uint8Array>,
     size: record.size,
     type: record.type,
     name: typeof record.name === "string" ? record.name : "",
@@ -623,10 +636,9 @@ export async function POST(req: NextRequest) {
     tmpDir = path.join("/tmp", "uniq-processing", jobId);
     await mkdir(tmpDir, { recursive: true });
 
-    // Save uploaded file
+    // Stream uploaded file to disk (avoids buffering whole video in memory)
     const inputPath = path.join(tmpDir, `input${path.extname(file.name)}`);
-    const buffer = Buffer.from(await file.arrayBuffer());
-    await writeFile(inputPath, buffer);
+    await streamToDisk(file, inputPath);
 
     const picturePaths: string[] = [];
     if (config.pictureFlash) {
@@ -650,7 +662,7 @@ export async function POST(req: NextRequest) {
         if (!mimeOk || !nameOk) throw new Error("Picture must be a jpg, png, or webp.");
         const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
         const pPath = path.join(tmpDir, `flash${pi}${ext}`);
-        await writeFile(pPath, Buffer.from(await picture.arrayBuffer()));
+        await streamToDisk(picture, pPath);
         picturePaths.push(pPath);
       }
     }
@@ -710,7 +722,9 @@ export async function POST(req: NextRequest) {
     );
 
     // === Hash source video for history tracking ===
-    const sourceHash = createHash("sha256").update(buffer).digest("hex");
+    const { readFile } = await import("fs/promises");
+    const inputBuf = await readFile(inputPath);
+    const sourceHash = createHash("sha256").update(inputBuf).digest("hex");
 
     // === Fingerprint-breaking: re-encode with different params ===
     // Re-encoding alone completely changes the video bitstream.
