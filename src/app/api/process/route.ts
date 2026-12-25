@@ -326,13 +326,28 @@ async function insertPictureFrames(
     const imgPath = imagePaths[i];
     const shouldMirror = mirrorFlash && Math.random() > 0.5;
     const mirrorFilter = shouldMirror ? "hflip," : "";
+
+    // Spoof the flash image — subtle random edits so it's never pixel-identical
+    const spoofBright = (Math.random() * 0.08 - 0.04).toFixed(3);   // ±0.04
+    const spoofContrast = (0.96 + Math.random() * 0.08).toFixed(3);  // 0.96-1.04
+    const spoofSat = (0.95 + Math.random() * 0.10).toFixed(3);       // 0.95-1.05
+    const spoofHue = Math.floor(Math.random() * 10 - 5);             // ±5 degrees
+    // Slight overcrop then scale back — shifts pixel data so hash is different
+    const cropPx = Math.floor(Math.random() * 6) + 2; // 2-7px crop off each edge
+    const spoofCropW = width - cropPx * 2;
+    const spoofCropH = height - cropPx * 2;
+    const spoofFilter = [
+      `eq=brightness=${spoofBright}:contrast=${spoofContrast}:saturation=${spoofSat}`,
+      spoofHue !== 0 ? `hue=h=${spoofHue}` : "",
+    ].filter(Boolean).join(",");
+
     const tmpOut = i < frames.length - 1
       ? outputPath.replace(/\.mp4$/, `_flash${i}.mp4`)
       : outputPath;
     const graph = [
       `[0:v]format=yuv420p,select='lt(n,${frame})',setpts=PTS-STARTPTS[pre]`,
       `[0:v]format=yuv420p,select='gt(n,${frame})',setpts=PTS-STARTPTS[post]`,
-      `[1:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,${mirrorFilter}format=yuv420p,fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one]`,
+      `[1:v]scale=${width + cropPx * 2}:${height + cropPx * 2}:force_original_aspect_ratio=increase,crop=${spoofCropW}:${spoofCropH},scale=${width}:${height},setsar=1,${mirrorFilter}${spoofFilter},format=yuv420p,fps=${rate},trim=end_frame=1,setpts=PTS-STARTPTS[one]`,
       `[pre][one][post]concat=n=3:v=1:a=0,format=yuv420p[v]`,
     ].join(";");
     const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
