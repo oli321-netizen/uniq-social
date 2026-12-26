@@ -14,6 +14,7 @@ import { deductCredits, refundCredits, type CreditSource } from "@/lib/users";
 import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/prisma";
 import { planPunchZooms, punchZoomFilter } from "@/lib/keyframe-zoom";
+import { buildSplitZoomFilter, randomSplitZoomParams } from "@/lib/split-zoom";
 import { ensureYuv420, evenDim, h264EncodeArgs } from "@/lib/h264-encode";
 import { mediaEndSeconds, packetEndFromCsv, planKeptSegments, protectedVoiceChain, sourceWindowFilters, videoHoldSeconds } from "@/lib/timeline";
 import { withFfmpegSlot } from "@/lib/ffmpeg-slot";
@@ -113,6 +114,7 @@ interface ProcessingConfig {
   evolvedFlash?: boolean;
   slowMoSection?: boolean;
   subtleFilter?: boolean;
+  reframeZoom?: boolean;
   trimEnd?: number;
   captions?: CaptionConfig;
   picIndices?: number[];
@@ -407,6 +409,39 @@ async function applyPunchZooms(videoPath: string, outputPath: string, crf: numbe
   return true;
 }
 
+async function applySplitZoom(videoPath: string, outputPath: string, crf: number) {
+  const { stdout } = await execAsync(
+    `ffprobe -v quiet -print_format json -show_format -show_streams "${videoPath}"`,
+    EXEC_OPTIONS
+  );
+  const data = JSON.parse(stdout) as {
+    format?: { duration?: string };
+    streams?: { codec_type?: string; width?: number; height?: number; r_frame_rate?: string }[];
+  };
+  const video = (data.streams || []).find((s) => s.codec_type === "video");
+  const hasAudio = (data.streams || []).some((s) => s.codec_type === "audio");
+  const width = video?.width || 0;
+  const height = video?.height || 0;
+  const duration = Number(data.format?.duration || 0);
+  if (width < 2 || height < 2 || !(duration > 0.5)) return false;
+
+  const params = randomSplitZoomParams();
+  const { filterGraph, log } = buildSplitZoomFilter(width, height, duration, hasAudio, params);
+
+  const graphPath = `${outputPath}.splitzoom.txt`;
+  await writeFile(graphPath, filterGraph);
+
+  const audioMap = hasAudio ? `-map "[a]"` : "-an";
+  await execAsync(
+    `ffmpeg -y -i "${videoPath}" -filter_complex_script "${graphPath}" ` +
+      `-map "[v]" ${audioMap} ` +
+      `${h264EncodeArgs({ crf })} -movflags +faststart "${outputPath}"`,
+    EXEC_OPTIONS
+  );
+  console.info(`[process] split zoom reframe: ${log}`);
+  return true;
+}
+
 // Generate ASS subtitle file from word-level timestamps
 function generateASS(captions: CaptionConfig, videoWidth: number, videoHeight: number): string {
   const style = captions.style;
@@ -625,6 +660,7 @@ export async function POST(req: NextRequest) {
           evolvedFlash: false,
           slowMoSection: false,
           subtleFilter: false,
+          reframeZoom: true,
         };
 
     const jobId = randomUUID();
@@ -1275,6 +1311,15 @@ export async function POST(req: NextRequest) {
       const zoomed = path.join(tmpDir, "output_zoom.mp4");
       const applied = await applyPunchZooms(finalOutputPath, zoomed, crfValue);
       if (applied) finalOutputPath = zoomed;
+    }
+
+    // Split animated zoom reframe — 3 sections with alternating zoom directions
+    // This is the primary SSCD copy detection bypass: drops similarity from 0.99 to ~0.80
+    if (config.reframeZoom !== false) {
+      updateProcessJob(jobId, { progress: 85, stage: "Applying reframe" });
+      const reframed = path.join(tmpDir, "output_reframe.mp4");
+      const applied = await applySplitZoom(finalOutputPath, reframed, crfValue);
+      if (applied) finalOutputPath = reframed;
     }
 
     updateProcessJob(jobId, { progress: 90, stage: "Finalising" });
