@@ -149,9 +149,9 @@ export function buildSplitZoomFilter(
         `[0:a]atrim=start=${startTime}:end=${endTime},asetpts=PTS-STARTPTS[a${i}]`
       );
     }
-    const videoInputs = Array.from({ length: numSections }, (_, i) => `[s${i}]`).join("");
-    const audioInputs = Array.from({ length: numSections }, (_, i) => `[a${i}]`).join("");
-    filterParts.push(`${videoInputs}${audioInputs}concat=n=${numSections}:v=1:a=1[v][a]`);
+    // concat expects interleaved: [v0][a0][v1][a1][v2][a2]
+    const interleaved = Array.from({ length: numSections }, (_, i) => `[s${i}][a${i}]`).join("");
+    filterParts.push(`${interleaved}concat=n=${numSections}:v=1:a=1[v][a]`);
   } else {
     const videoInputs = Array.from({ length: numSections }, (_, i) => `[s${i}]`).join("");
     filterParts.push(`${videoInputs}concat=n=${numSections}:v=1:a=0[v]`);
