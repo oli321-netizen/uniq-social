@@ -386,10 +386,10 @@ export default function Dashboard() {
       }
     }
 
-    // If not using uploadId, attach picture files directly
+    // If not using uploadId, attach ALL picture files so the server saves them for later copies
     if (!useUploadId && pictureFlash && pictureFiles.length > 0) {
-      for (let i = 0; i < picIndices.length; i++) {
-        formData.append(`picture${i}`, pictureFiles[picIndices[i]]);
+      for (let i = 0; i < pictureFiles.length; i++) {
+        formData.append(`picture${i}`, pictureFiles[i]);
       }
     }
 
@@ -423,7 +423,7 @@ export default function Dashboard() {
         evolvedFlash: false,
         pictureFlash: !!pictureFlash && pictureFiles.length > 0,
         // Tell the server which flash images to use from the upload pool
-        ...(useUploadId && picIndices.length > 0 ? { picIndices } : {}),
+        ...(picIndices.length > 0 ? { picIndices } : {}),
       })
     );
     for (let attempt = 0; attempt <= retries; attempt++) {

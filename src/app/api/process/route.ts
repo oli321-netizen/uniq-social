@@ -670,6 +670,7 @@ export async function POST(req: NextRequest) {
     let inputPath: string;
     let origFileName = "unknown";
     const picturePaths: string[] = [];
+    let allFlashPaths: string[] = [];
 
     if (uploadId) {
       // Copy files from pre-uploaded directory (no re-upload needed)
@@ -746,6 +747,8 @@ export async function POST(req: NextRequest) {
         if (pictureUploads.length === 0) {
           throw new Error("Add a jpg, png, or webp for picture flash.");
         }
+        // Save ALL images to disk (for reuse by later copies)
+        allFlashPaths = [];
         for (let pi = 0; pi < pictureUploads.length; pi++) {
           const picture = pictureUploads[pi];
           if (picture.size > 25 * 1024 * 1024) throw new Error("Picture must be 25 MB or smaller.");
@@ -756,7 +759,21 @@ export async function POST(req: NextRequest) {
           const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
           const pPath = path.join(tmpDir, `flash${pi}${ext}`);
           await streamToDisk(picture, pPath);
-          picturePaths.push(pPath);
+          allFlashPaths.push(pPath);
+        }
+        // If picIndices specified, only use those images for THIS copy's processing
+        const picIndices: number[] = config.picIndices || [];
+        if (picIndices.length > 0) {
+          for (const pi of picIndices) {
+            if (pi < allFlashPaths.length) {
+              picturePaths.push(allFlashPaths[pi]);
+            }
+          }
+          // Fallback: if none matched, use first image
+          if (picturePaths.length === 0) picturePaths.push(allFlashPaths[0]);
+        } else {
+          // No picIndices: use all images (legacy behavior)
+          picturePaths.push(...allFlashPaths);
         }
       }
     }
@@ -770,13 +787,14 @@ export async function POST(req: NextRequest) {
       await mkdir(reuseDir, { recursive: true });
       // Copy video
       await cpFile(inputPath, path.join(reuseDir, path.basename(inputPath)));
-      // Copy flash images
-      for (const pp of picturePaths) {
+      // Copy ALL flash images (not just this copy's) so later copies can find theirs
+      const flashesToSave = allFlashPaths.length > 0 ? allFlashPaths : picturePaths;
+      for (const pp of flashesToSave) {
         await cpFile(pp, path.join(reuseDir, path.basename(pp)));
       }
       // Write manifest
       const { writeFile: wf } = await import("fs/promises");
-      await wf(path.join(reuseDir, "manifest.json"), JSON.stringify({ video: path.basename(inputPath), pictures: picturePaths.map(p => path.basename(p)), ready: true }));
+      await wf(path.join(reuseDir, "manifest.json"), JSON.stringify({ video: path.basename(inputPath), pictures: flashesToSave.map(p => path.basename(p)), ready: true }));
       // Auto-cleanup after 30 minutes
       setTimeout(async () => {
         const { rm } = await import("fs/promises");
