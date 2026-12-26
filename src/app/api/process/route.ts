@@ -964,6 +964,7 @@ export async function POST(req: NextRequest) {
     // Later filters must use the packet end, not the shorter video duration.
     let concatVideoDur = 0;
     let voiceEnd = 0;
+    let concatHasAudio = false;
     try {
       const { stdout: concatProbe } = await execAsync(
         `ffprobe -v quiet -print_format json -show_format -show_streams "${outputPath}"`,
@@ -974,14 +975,19 @@ export async function POST(req: NextRequest) {
       for (const stream of concatData.streams || []) {
         const streamDur = parseFloat(stream.duration || "0") || 0;
         if (stream.codec_type === "video" && streamDur > 0) concatVideoDur = streamDur;
-        if (stream.codec_type === "audio" && streamDur > voiceEnd) voiceEnd = streamDur;
+        if (stream.codec_type === "audio") {
+          concatHasAudio = true;
+          if (streamDur > voiceEnd) voiceEnd = streamDur;
+        }
       }
       if (formatDur > voiceEnd) voiceEnd = formatDur;
-      const { stdout: packetOut } = await execAsync(
-        `ffprobe -v error -select_streams a:0 -show_entries packet=pts_time,duration_time -of csv=p=0 "${outputPath}"`,
-        EXEC_OPTIONS
-      );
-      voiceEnd = Math.max(voiceEnd, packetEndFromCsv(packetOut));
+      if (concatHasAudio) {
+        const { stdout: packetOut } = await execAsync(
+          `ffprobe -v error -select_streams a:0 -show_entries packet=pts_time,duration_time -of csv=p=0 "${outputPath}"`,
+          EXEC_OPTIONS
+        );
+        voiceEnd = Math.max(voiceEnd, packetEndFromCsv(packetOut));
+      }
     } catch { /* fall back to the planned timeline */ }
     if (!(voiceEnd > 0)) voiceEnd = effectiveDuration;
     if (!(concatVideoDur > 0)) concatVideoDur = voiceEnd;
@@ -1116,8 +1122,9 @@ export async function POST(req: NextRequest) {
     // --- Build audio filter chain ---
     // Audio noise floor needs amix via filter_complex (two inputs).
     // Duration pad needs adelay/apad. Both merged here.
-    const needsNoise = config.audioNoiseFloor;
-    const needsDurationPadAudio = config.durationPad;
+    // Skip all audio processing if the input has no audio stream.
+    const needsNoise = config.audioNoiseFloor && concatHasAudio;
+    const needsDurationPadAudio = config.durationPad && concatHasAudio;
 
     // Noise has to last at least as long as the voice or the mix closes early.
     const noiseDur = Math.max(voiceEnd + (startPadMs + endPadMs) / 1000, 0.1);
@@ -1150,8 +1157,8 @@ export async function POST(req: NextRequest) {
     } else {
       // No audio processing needed — use simple -vf (faster than filter_complex)
       fcParts = [];
-      mapArgs = `-map 0:v:0 -map 0:a:0?`;
-      audioEncodeArgs = "-c:a copy";
+      mapArgs = concatHasAudio ? `-map 0:v:0 -map 0:a:0` : `-map 0:v:0`;
+      audioEncodeArgs = concatHasAudio ? "-c:a copy" : "-an";
     }
 
     const megaPath = path.join(tmpDir, "output_mega.mp4");
