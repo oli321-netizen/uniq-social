@@ -115,6 +115,7 @@ interface ProcessingConfig {
   subtleFilter?: boolean;
   trimEnd?: number;
   captions?: CaptionConfig;
+  picIndices?: number[];
 }
 
 // Realistic Lavf version strings (CapCut uses ffmpeg internally)
@@ -583,14 +584,8 @@ export async function POST(req: NextRequest) {
     chargedUserId = userId;
 
     const formData = await req.formData();
-    const file = formData.get("video") as File;
     const configStr = formData.get("config") as string;
-
-    if (!file) {
-      await refundCredits(userId, 1, creditSource).catch(() => {});
-      creditSource = null;
-      return NextResponse.json({ error: "No video file provided" }, { status: 400 });
-    }
+    const uploadId = formData.get("uploadId") as string | null;
 
     const config: ProcessingConfig = configStr
       ? JSON.parse(configStr)
@@ -636,34 +631,91 @@ export async function POST(req: NextRequest) {
     tmpDir = path.join("/tmp", "uniq-processing", jobId);
     await mkdir(tmpDir, { recursive: true });
 
-    // Stream uploaded file to disk (avoids buffering whole video in memory)
-    const inputPath = path.join(tmpDir, `input${path.extname(file.name)}`);
-    await streamToDisk(file, inputPath);
-
+    let inputPath: string;
+    let origFileName = "unknown";
     const picturePaths: string[] = [];
-    if (config.pictureFlash) {
-      // Accept multiple picture files (picture0, picture1, or legacy "picture")
-      const pictureUploads: UploadPart[] = [];
-      const legacy = asUpload(formData.get("picture"));
-      if (legacy && legacy.size > 0) pictureUploads.push(legacy);
-      for (let pi = 0; pi < 10; pi++) {
-        const pic = asUpload(formData.get(`picture${pi}`));
-        if (pic && pic.size > 0) pictureUploads.push(pic);
+
+    if (uploadId) {
+      // Copy files from pre-uploaded directory (no re-upload needed)
+      const uploadDir = path.join("/tmp", "uniq-uploads", uploadId);
+      const { readdir, copyFile } = await import("fs/promises");
+      const files = await readdir(uploadDir).catch(() => [] as string[]);
+      if (files.length === 0) {
+        await refundCredits(userId, 1, creditSource).catch(() => {});
+        creditSource = null;
+        return NextResponse.json({ error: "Upload expired or not found. Please re-upload." }, { status: 400 });
       }
-      if (pictureUploads.length === 0) {
-        throw new Error("Add a jpg, png, or webp for picture flash.");
+      // Find the input video
+      const inputFile = files.find(f => f.startsWith("input"));
+      if (!inputFile) {
+        await refundCredits(userId, 1, creditSource).catch(() => {});
+        creditSource = null;
+        return NextResponse.json({ error: "Video not found in upload." }, { status: 400 });
       }
-      for (let pi = 0; pi < pictureUploads.length; pi++) {
-        const picture = pictureUploads[pi];
-        if (picture.size > 25 * 1024 * 1024) throw new Error("Picture must be 25 MB or smaller.");
-        const mime = picture.type.toLowerCase();
-        const mimeOk = mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
-        const nameOk = /\.(jpe?g|png|webp)$/i.test(picture.name);
-        if (!mimeOk || !nameOk) throw new Error("Picture must be a jpg, png, or webp.");
-        const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
-        const pPath = path.join(tmpDir, `flash${pi}${ext}`);
-        await streamToDisk(picture, pPath);
-        picturePaths.push(pPath);
+      inputPath = path.join(tmpDir, inputFile);
+      origFileName = inputFile;
+      await copyFile(path.join(uploadDir, inputFile), inputPath);
+      // Copy flash images
+      if (config.pictureFlash) {
+        // Check which flash images to use from the picIndices field (set by frontend)
+        const picIndices: number[] = config.picIndices || [];
+        if (picIndices.length > 0) {
+          for (const pi of picIndices) {
+            const flashFile = files.find(f => f.startsWith(`flash${pi}`));
+            if (flashFile) {
+              const dest = path.join(tmpDir, flashFile);
+              await copyFile(path.join(uploadDir, flashFile), dest);
+              picturePaths.push(dest);
+            }
+          }
+        } else {
+          // Fallback: copy all flash images
+          const flashFiles = files.filter(f => f.startsWith("flash")).sort();
+          for (const ff of flashFiles) {
+            const dest = path.join(tmpDir, ff);
+            await copyFile(path.join(uploadDir, ff), dest);
+            picturePaths.push(dest);
+          }
+        }
+        if (picturePaths.length === 0) {
+          throw new Error("Add a jpg, png, or webp for picture flash.");
+        }
+      }
+    } else {
+      // Original flow: stream files from the request
+      const file = formData.get("video") as File;
+      if (!file) {
+        await refundCredits(userId, 1, creditSource).catch(() => {});
+        creditSource = null;
+        return NextResponse.json({ error: "No video file provided" }, { status: 400 });
+      }
+      origFileName = file.name;
+      inputPath = path.join(tmpDir, `input${path.extname(file.name)}`);
+      await streamToDisk(file, inputPath);
+
+      if (config.pictureFlash) {
+        const pictureUploads: UploadPart[] = [];
+        const legacy = asUpload(formData.get("picture"));
+        if (legacy && legacy.size > 0) pictureUploads.push(legacy);
+        for (let pi = 0; pi < 10; pi++) {
+          const pic = asUpload(formData.get(`picture${pi}`));
+          if (pic && pic.size > 0) pictureUploads.push(pic);
+        }
+        if (pictureUploads.length === 0) {
+          throw new Error("Add a jpg, png, or webp for picture flash.");
+        }
+        for (let pi = 0; pi < pictureUploads.length; pi++) {
+          const picture = pictureUploads[pi];
+          if (picture.size > 25 * 1024 * 1024) throw new Error("Picture must be 25 MB or smaller.");
+          const mime = picture.type.toLowerCase();
+          const mimeOk = mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
+          const nameOk = /\.(jpe?g|png|webp)$/i.test(picture.name);
+          if (!mimeOk || !nameOk) throw new Error("Picture must be a jpg, png, or webp.");
+          const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
+          const pPath = path.join(tmpDir, `flash${pi}${ext}`);
+          await streamToDisk(picture, pPath);
+          picturePaths.push(pPath);
+        }
       }
     }
 
@@ -1228,7 +1280,7 @@ export async function POST(req: NextRequest) {
 
     // Log processing job + history
     try {
-      const origName = file?.name || "unknown";
+      const origName = origFileName;
       await Promise.all([
         prisma.processingJob.create({
           data: { userId, fileName: origName, copies: 1, status: "completed" },

@@ -346,9 +346,31 @@ export default function Dashboard() {
     }
   };
 
-  const processVideo = async (vid: VideoFile, copyIndex: number, retries = 2): Promise<{ url: string; filename: string }> => {
+  // Upload video + images once to server, returns uploadId for copy requests
+  const uploadFiles = async (vid: VideoFile): Promise<string> => {
     const formData = new FormData();
     formData.append("video", vid.file);
+    if (pictureFlash && pictureFiles.length > 0) {
+      for (let i = 0; i < pictureFiles.length; i++) {
+        formData.append(`picture${i}`, pictureFiles[i]);
+      }
+    }
+    const res = await fetch("/api/upload", { method: "POST", body: formData });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Upload failed");
+    return data.uploadId;
+  };
+
+  const processVideo = async (vid: VideoFile, copyIndex: number, uploadId?: string, retries = 2): Promise<{ url: string; filename: string }> => {
+    const formData = new FormData();
+
+    // If we have an uploadId, reference the pre-uploaded files instead of re-uploading
+    const useUploadId = uploadId || null;
+    if (!useUploadId) {
+      formData.append("video", vid.file);
+    } else {
+      formData.append("uploadId", useUploadId);
+    }
 
     // Randomise visible edits per copy so each feels like a different manual edit.
     // Picture flash: always ON (anchor edit). All invisible anti-detection: always ON.
@@ -367,6 +389,24 @@ export default function Dashboard() {
     const copyTrimStart = isSingleCopy ? editSettings.trimMin : parseFloat((Math.random() * 0.1 + 0.05).toFixed(3));
     const copyTrimEnd = isSingleCopy ? 0 : parseFloat((Math.random() * 0.1 + 0.05).toFixed(3));
     const copyKeyframeZoom = isSingleCopy ? keyframeZoom : (keyframeZoom && coinFlip());
+
+    // Pick which flash images this copy uses (by index into the uploaded pool)
+    const picIndices: number[] = [];
+    if (pictureFlash && pictureFiles.length > 0) {
+      // Each copy gets its own image from the pool
+      picIndices.push(copyIndex % pictureFiles.length);
+      // Coin flip: ~40% chance of a second flash per copy
+      if (Math.random() < 0.4) {
+        picIndices.push(Math.floor(Math.random() * pictureFiles.length));
+      }
+    }
+
+    // If not using uploadId, attach picture files directly
+    if (!useUploadId && pictureFlash && pictureFiles.length > 0) {
+      for (let i = 0; i < picIndices.length; i++) {
+        formData.append(`picture${i}`, pictureFiles[picIndices[i]]);
+      }
+    }
 
     formData.append(
       "config",
@@ -397,20 +437,10 @@ export default function Dashboard() {
         keyframeZoom: copyKeyframeZoom,
         evolvedFlash: false,
         pictureFlash: !!pictureFlash && pictureFiles.length > 0,
+        // Tell the server which flash images to use from the upload pool
+        ...(useUploadId && picIndices.length > 0 ? { picIndices } : {}),
       })
     );
-    if (pictureFlash && pictureFiles.length > 0) {
-      // Each copy gets its own image from the pool
-      const pic1 = pictureFiles[copyIndex % pictureFiles.length];
-      formData.append("picture0", pic1);
-      // Coin flip: ~40% chance of a second flash per copy
-      if (Math.random() < 0.4) {
-        // Pick a random second image from the pool (can reuse — backend will mirror it)
-        const pic2idx = Math.floor(Math.random() * pictureFiles.length);
-        const pic2 = pictureFiles[pic2idx];
-        formData.append("picture1", pic2);
-      }
-    }
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         const res = await fetch("/api/process", {
@@ -453,12 +483,23 @@ export default function Dashboard() {
     const results: { url: string; filename: string }[] = new Array(copies);
     let completedCopies = 0;
 
+    // Upload video + images ONCE, then reference by uploadId for all copies
+    let uploadId: string | undefined;
+    if (copies > 1) {
+      setVideos((prev) =>
+        prev.map((v) =>
+          v.id === vid.id ? { ...v, stage: "Uploading files" } : v
+        )
+      );
+      uploadId = await uploadFiles(vid);
+    }
+
     // Process copies in batches of COPY_CONCURRENCY
     for (let batch = 0; batch < copies; batch += COPY_CONCURRENCY) {
       const batchSize = Math.min(COPY_CONCURRENCY, copies - batch);
       const batchPromises = Array.from({ length: batchSize }, async (_, i) => {
         const copyIdx = batch + i;
-        const result = await processVideo(vid, copyIdx);
+        const result = await processVideo(vid, copyIdx, uploadId);
         results[copyIdx] = result;
         completedCopies++;
         if (!unlimited) setCredits((prev) => Math.max(0, prev - 1));
