@@ -1,8 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { mkdir } from "fs/promises";
-import { Readable } from "stream";
-import { pipeline } from "stream/promises";
-import { createWriteStream } from "fs";
+import { mkdir, writeFile } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
 import { getServerSession } from "next-auth";
@@ -10,15 +7,7 @@ import { getToken } from "next-auth/jwt";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
-/** Stream a Web API File/Blob to disk without buffering in memory */
-async function streamToDisk(file: { stream: () => ReadableStream<Uint8Array> }, dest: string): Promise<void> {
-  const webStream = file.stream();
-  const nodeReadable = Readable.fromWeb(webStream as Parameters<typeof Readable.fromWeb>[0]);
-  const ws = createWriteStream(dest);
-  await pipeline(nodeReadable, ws);
-}
-
-type UploadPart = { name: string; size: number; type: string; stream: () => ReadableStream<Uint8Array> };
+type UploadPart = { name: string; size: number; type: string; arrayBuffer: () => Promise<ArrayBuffer> };
 
 function asUpload(v: FormDataEntryValue | null): UploadPart | null {
   if (!v || typeof v === "string") return null;
@@ -70,16 +59,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No video file provided" }, { status: 400 });
     }
 
-    const uploadId = randomUUID();
-    const uploadDir = path.join("/tmp", "uniq-uploads", uploadId);
-    await mkdir(uploadDir, { recursive: true });
-
-    // Stream video to disk
-    const inputPath = path.join(uploadDir, `input${path.extname(file.name)}`);
-    await streamToDisk(file, inputPath);
-
-    // Stream picture flash images to disk
-    const pictureNames: string[] = [];
+    // Validate pictures before writing anything
     const pictureUploads: UploadPart[] = [];
     const legacy = asUpload(formData.get("picture"));
     if (legacy && legacy.size > 0) pictureUploads.push(legacy);
@@ -88,8 +68,7 @@ export async function POST(req: NextRequest) {
       if (pic && pic.size > 0) pictureUploads.push(pic);
     }
 
-    for (let pi = 0; pi < pictureUploads.length; pi++) {
-      const picture = pictureUploads[pi];
+    for (const picture of pictureUploads) {
       if (picture.size > 25 * 1024 * 1024) {
         return NextResponse.json({ error: "Picture must be 25 MB or smaller." }, { status: 400 });
       }
@@ -99,16 +78,51 @@ export async function POST(req: NextRequest) {
       if (!mimeOk || !nameOk) {
         return NextResponse.json({ error: "Picture must be a jpg, png, or webp." }, { status: 400 });
       }
-      const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
-      const pPath = path.join(uploadDir, `flash${pi}${ext}`);
-      await streamToDisk(picture, pPath);
-      pictureNames.push(`flash${pi}${ext}`);
     }
 
-    // Schedule auto-cleanup
-    scheduleUploadCleanup(uploadId, uploadDir);
+    const uploadId = randomUUID();
+    const uploadDir = path.join("/tmp", "uniq-uploads", uploadId);
+    await mkdir(uploadDir, { recursive: true });
 
-    return NextResponse.json({ uploadId, pictures: pictureNames.length });
+    // Respond immediately with uploadId — files are already in memory from formData(),
+    // write them to disk in the background. This beats Railway's 300s proxy timeout.
+    const bgWrite = (async () => {
+      try {
+        // Write video
+        const inputPath = path.join(uploadDir, `input${path.extname(file.name)}`);
+        const videoBuf = Buffer.from(await file.arrayBuffer());
+        await writeFile(inputPath, videoBuf);
+
+        // Write pictures in parallel
+        const picNames: string[] = [];
+        await Promise.all(
+          pictureUploads.map(async (picture, pi) => {
+            const ext = /\.png$/i.test(picture.name) ? ".png" : /\.webp$/i.test(picture.name) ? ".webp" : ".jpg";
+            const pPath = path.join(uploadDir, `flash${pi}${ext}`);
+            const picBuf = Buffer.from(await picture.arrayBuffer());
+            await writeFile(pPath, picBuf);
+            picNames[pi] = `flash${pi}${ext}`;
+          })
+        );
+
+        // Write a manifest so process route knows what's available
+        const manifest = {
+          video: `input${path.extname(file.name)}`,
+          pictures: picNames.filter(Boolean),
+          ready: true,
+        };
+        await writeFile(path.join(uploadDir, "manifest.json"), JSON.stringify(manifest));
+      } catch (err) {
+        console.error("Background upload write error:", err);
+      } finally {
+        scheduleUploadCleanup(uploadId, uploadDir);
+      }
+    })();
+
+    // Don't await bgWrite — respond now
+    void bgWrite;
+
+    return NextResponse.json({ uploadId, pictures: pictureUploads.length });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error("Upload error:", error);

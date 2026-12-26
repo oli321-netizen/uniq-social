@@ -638,7 +638,13 @@ export async function POST(req: NextRequest) {
     if (uploadId) {
       // Copy files from pre-uploaded directory (no re-upload needed)
       const uploadDir = path.join("/tmp", "uniq-uploads", uploadId);
-      const { readdir, copyFile } = await import("fs/promises");
+      const { readdir, copyFile, readFile: readFileFs } = await import("fs/promises");
+      // Wait for manifest — upload endpoint writes files in the background
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const manifestExists = await readFileFs(path.join(uploadDir, "manifest.json"), "utf-8").then(() => true).catch(() => false);
+        if (manifestExists) break;
+        await new Promise(r => setTimeout(r, 500));
+      }
       const files = await readdir(uploadDir).catch(() => [] as string[]);
       if (files.length === 0) {
         await refundCredits(userId, 1, creditSource).catch(() => {});
