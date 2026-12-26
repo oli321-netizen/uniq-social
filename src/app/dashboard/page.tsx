@@ -346,22 +346,7 @@ export default function Dashboard() {
     }
   };
 
-  // Upload video + images once to server, returns uploadId for copy requests
-  const uploadFiles = async (vid: VideoFile): Promise<string> => {
-    const formData = new FormData();
-    formData.append("video", vid.file);
-    if (pictureFlash && pictureFiles.length > 0) {
-      for (let i = 0; i < pictureFiles.length; i++) {
-        formData.append(`picture${i}`, pictureFiles[i]);
-      }
-    }
-    const res = await fetch("/api/upload", { method: "POST", body: formData });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || "Upload failed");
-    return data.uploadId;
-  };
-
-  const processVideo = async (vid: VideoFile, copyIndex: number, uploadId?: string, retries = 2): Promise<{ url: string; filename: string }> => {
+  const processVideo = async (vid: VideoFile, copyIndex: number, uploadId?: string, retries = 2): Promise<{ url: string; filename: string; uploadId?: string }> => {
     const formData = new FormData();
 
     // If we have an uploadId, reference the pre-uploaded files instead of re-uploading
@@ -457,6 +442,7 @@ export default function Dashboard() {
           throw new Error(data.error || `Processing failed: ${res.statusText}`);
         }
         if (!data.jobId) throw new Error("Processing did not start");
+        const serverUploadId = data.uploadId as string | undefined;
         const finished = await pollProcessJob(data.jobId, (progress, stage) => {
           setVideos((prev) =>
             prev.map((v) =>
@@ -467,7 +453,7 @@ export default function Dashboard() {
         const ext = vid.name.split(".").pop() || "mp4";
         const suffix = copies > 1 ? `_v${copyIndex + 1}` : "";
         const filename = vid.name.replace(`.${ext}`, `_uniq${suffix}.mp4`);
-        return { url: finished.url, filename };
+        return { url: finished.url, filename, uploadId: serverUploadId };
       } catch (err) {
         if (attempt >= retries) throw err;
         // Wait briefly before retry
@@ -483,35 +469,79 @@ export default function Dashboard() {
     const results: { url: string; filename: string }[] = new Array(copies);
     let completedCopies = 0;
 
-    // Upload video + images ONCE, then reference by uploadId for all copies
-    let uploadId: string | undefined;
-    if (copies > 1) {
-      setVideos((prev) =>
-        prev.map((v) =>
-          v.id === vid.id ? { ...v, stage: "Uploading files" } : v
-        )
-      );
-      uploadId = await uploadFiles(vid);
-    }
+    // Copy 1 uploads video+images directly (user sees processing progress, not frozen upload bar).
+    // Server saves files and returns an uploadId. Copies 2-7 reference that uploadId (~2KB each).
 
-    // Process copies in batches of COPY_CONCURRENCY
-    for (let batch = 0; batch < copies; batch += COPY_CONCURRENCY) {
-      const batchSize = Math.min(COPY_CONCURRENCY, copies - batch);
-      const batchPromises = Array.from({ length: batchSize }, async (_, i) => {
-        const copyIdx = batch + i;
-        const result = await processVideo(vid, copyIdx, uploadId);
-        results[copyIdx] = result;
-        completedCopies++;
-        if (!unlimited) setCredits((prev) => Math.max(0, prev - 1));
-        setVideos((prev) =>
-          prev.map((v) =>
-            v.id === vid.id
-              ? { ...v, progress: Math.round((completedCopies / copies) * 90) + 10, completedCopies }
-              : v
-          )
-        );
-      });
-      await Promise.all(batchPromises);
+    // Process copy 1 first (with direct upload) to get uploadId
+    setVideos((prev) =>
+      prev.map((v) =>
+        v.id === vid.id ? { ...v, stage: copies > 1 ? `Processing copy 1 of ${copies}` : "Processing" } : v
+      )
+    );
+    const firstResult = await processVideo(vid, 0, undefined);
+    results[0] = firstResult;
+    completedCopies++;
+    if (!unlimited) setCredits((prev) => Math.max(0, prev - 1));
+    setVideos((prev) =>
+      prev.map((v) =>
+        v.id === vid.id
+          ? { ...v, progress: Math.round((completedCopies / copies) * 90) + 10, completedCopies }
+          : v
+      )
+    );
+
+    // Copies 2-7 use the uploadId from copy 1 — no separate upload needed
+    if (copies > 1 && firstResult.uploadId) {
+      const uploadId = firstResult.uploadId;
+
+      for (let batch = 1; batch < copies; batch += COPY_CONCURRENCY) {
+        const batchSize = Math.min(COPY_CONCURRENCY, copies - batch);
+        const batchPromises = Array.from({ length: batchSize }, async (_, i) => {
+          const copyIdx = batch + i;
+          setVideos((prev) =>
+            prev.map((v) =>
+              v.id === vid.id ? { ...v, stage: `Processing copy ${copyIdx + 1} of ${copies}` } : v
+            )
+          );
+          const result = await processVideo(vid, copyIdx, uploadId);
+          results[copyIdx] = result;
+          completedCopies++;
+          if (!unlimited) setCredits((prev) => Math.max(0, prev - 1));
+          setVideos((prev) =>
+            prev.map((v) =>
+              v.id === vid.id
+                ? { ...v, progress: Math.round((completedCopies / copies) * 90) + 10, completedCopies }
+                : v
+            )
+          );
+        });
+        await Promise.all(batchPromises);
+      }
+    } else if (copies > 1) {
+      // Fallback: if server didn't return uploadId, process remaining copies with direct upload
+      for (let batch = 1; batch < copies; batch += COPY_CONCURRENCY) {
+        const batchSize = Math.min(COPY_CONCURRENCY, copies - batch);
+        const batchPromises = Array.from({ length: batchSize }, async (_, i) => {
+          const copyIdx = batch + i;
+          setVideos((prev) =>
+            prev.map((v) =>
+              v.id === vid.id ? { ...v, stage: `Processing copy ${copyIdx + 1} of ${copies}` } : v
+            )
+          );
+          const result = await processVideo(vid, copyIdx);
+          results[copyIdx] = result;
+          completedCopies++;
+          if (!unlimited) setCredits((prev) => Math.max(0, prev - 1));
+          setVideos((prev) =>
+            prev.map((v) =>
+              v.id === vid.id
+                ? { ...v, progress: Math.round((completedCopies / copies) * 90) + 10, completedCopies }
+                : v
+            )
+          );
+        });
+        await Promise.all(batchPromises);
+      }
     }
 
     return results;

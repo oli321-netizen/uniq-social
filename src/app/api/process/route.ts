@@ -725,6 +725,29 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // If this is a direct upload (no uploadId), save files for reuse by later copies
+    let generatedUploadId: string | undefined;
+    if (!uploadId) {
+      const { copyFile: cpFile } = await import("fs/promises");
+      generatedUploadId = randomUUID();
+      const reuseDir = path.join("/tmp", "uniq-uploads", generatedUploadId);
+      await mkdir(reuseDir, { recursive: true });
+      // Copy video
+      await cpFile(inputPath, path.join(reuseDir, path.basename(inputPath)));
+      // Copy flash images
+      for (const pp of picturePaths) {
+        await cpFile(pp, path.join(reuseDir, path.basename(pp)));
+      }
+      // Write manifest
+      const { writeFile: wf } = await import("fs/promises");
+      await wf(path.join(reuseDir, "manifest.json"), JSON.stringify({ video: path.basename(inputPath), pictures: picturePaths.map(p => path.basename(p)), ready: true }));
+      // Auto-cleanup after 30 minutes
+      setTimeout(async () => {
+        const { rm } = await import("fs/promises");
+        rm(reuseDir, { recursive: true, force: true }).catch(() => {});
+      }, 30 * 60 * 1000);
+    }
+
     createProcessJob(jobId, userId);
     void (async () => {
     try {
@@ -1334,7 +1357,7 @@ export async function POST(req: NextRequest) {
   }
   })();
 
-    return NextResponse.json({ jobId });
+    return NextResponse.json({ jobId, ...(generatedUploadId ? { uploadId: generatedUploadId } : {}) });
   } catch (error: unknown) {
     if (tmpDir) rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     if (chargedUserId && creditSource) {
