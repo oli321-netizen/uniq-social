@@ -736,11 +736,10 @@ export async function POST(req: NextRequest) {
     const brightnessDelta = parseFloat(rand(-0.03, 0.03).toFixed(4));
     const contrastDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
     const saturationDelta = parseFloat(rand(0.97, 1.03).toFixed(4));
-    // Lean CRF: CapCut exports tiny files (~1.6 Mbps) that Instagram barely re-compresses.
-    // Bloated high-bitrate files get crushed by IG's re-encoder → worse quality on feed.
-    // CRF 26-28 targets ~1.5-2.5 Mbps at 1080p — matches CapCut output profile so
-    // Instagram's re-encoder barely touches it, preserving quality on the feed.
-    const crfValue = Math.floor(rand(26, 29));
+    // CRF 20-23: good quality without bloating the file. CapCut exports at ~1.6 Mbps
+    // but CRF 26-28 was too aggressive and visibly degraded quality. This range gives
+    // ~3-5 Mbps at 1080p — small enough that IG doesn't crush it, sharp enough to look good.
+    const crfValue = Math.floor(rand(20, 24));
     const gopSize = Math.floor(rand(24, 72));
     // Anti-detection: hue shift — ±3° colour rotation alters frame colour hashes
     const hueRotation = config.hueShift ? parseFloat(rand(-3, 3).toFixed(2)) : 0;
