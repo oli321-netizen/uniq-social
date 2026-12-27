@@ -137,6 +137,7 @@ export default function Dashboard() {
   const [keyframeZoom, setKeyframeZoom] = useState(false);
   const [pictureFlash, setPictureFlash] = useState(false);
   const [pictureFiles, setPictureFiles] = useState<File[]>([]);
+  const [ogMode, setOgMode] = useState(false);
 
   // Captions state
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
@@ -395,7 +396,24 @@ export default function Dashboard() {
 
     formData.append(
       "config",
-      JSON.stringify({
+      JSON.stringify(ogMode ? {
+        // OG Spoofer mode: invisible anti-detection only, no visible edits
+        ...editSettings,
+        mirror: false,
+        zoomMin: 0,
+        zoomMax: 0,
+        firstFrameHammer: true,
+        slowMoSection: false,
+        subtleFilter: false,
+        trimMin: 0,
+        trimMax: 0,
+        trimEnd: 0,
+        metadata: metadata.length === 1 ? metadata[0] : metadata,
+        keyframeZoom: false,
+        evolvedFlash: false,
+        pictureFlash: false,
+        reframeZoom: false,
+      } : {
         ...editSettings,
         // Override visible edits with per-copy randomised values
         mirror: copyMirror,
@@ -746,6 +764,8 @@ export default function Dashboard() {
           setPictureFlash={setPictureFlash}
           pictureFiles={pictureFiles}
           setPictureFiles={setPictureFiles}
+          ogMode={ogMode}
+          setOgMode={setOgMode}
         />
       )}
 

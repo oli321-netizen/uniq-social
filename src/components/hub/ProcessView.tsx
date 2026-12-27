@@ -164,6 +164,8 @@ export default function ProcessView(props: {
   setPictureFlash: (value: boolean) => void;
   pictureFiles: File[];
   setPictureFiles: (files: File[]) => void;
+  ogMode: boolean;
+  setOgMode: (value: boolean) => void;
 }) {
   const [zipNote, setZipNote] = useState("");
   const [zipError, setZipError] = useState("");
@@ -308,6 +310,16 @@ export default function ProcessView(props: {
           </button>
         </div>
       )}
+
+      <div className="flex items-center justify-between rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2 text-[13px]">
+        <div className="flex items-center gap-2">
+          <span className="text-[12px] text-[#8a8ea3]">Mode</span>
+        </div>
+        <div className="inline-flex items-center rounded-[6px] border border-[#262a3c] overflow-hidden">
+          <button type="button" className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${!props.ogMode ? "bg-purple-600/80 text-white" : "text-[#6a6e83] hover:text-[#9a9eb2]"}`} onClick={() => props.setOgMode(false)}>New</button>
+          <button type="button" className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${props.ogMode ? "bg-purple-600/80 text-white" : "text-[#6a6e83] hover:text-[#9a9eb2]"}`} onClick={() => props.setOgMode(true)}>OG</button>
+        </div>
+      </div>
 
       <div className="flex items-center justify-between rounded-[10px] border border-[#1e2130] bg-[#10121c] px-3 py-2 text-[13px]">
         <span>Copies</span>
