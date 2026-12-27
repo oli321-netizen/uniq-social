@@ -435,7 +435,7 @@ async function applySplitZoom(videoPath: string, outputPath: string, crf: number
   await execAsync(
     `ffmpeg -y -i "${videoPath}" -filter_complex_script "${graphPath}" ` +
       `-map "[v]" ${audioMap} ` +
-      `${h264EncodeArgs({ crf })} -movflags +faststart "${outputPath}"`,
+      `${h264EncodeArgs({ crf: Math.max(crf - 4, 16) })} -movflags +faststart "${outputPath}"`,
     EXEC_OPTIONS
   );
   console.info(`[process] split zoom reframe: ${log}`);

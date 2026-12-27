@@ -87,12 +87,13 @@ export function buildSplitZoomFilter(
     const rotDeg = params.rotations[i] || 0;
     const rotRad = rotDeg * Math.PI / 180;
 
-    // Minimum zoom needed to avoid black edges after rotation
+    // Minimum zoom needed to avoid black edges after rotation.
+    // After rotating by angle A, the bounding box of the rotated frame is:
+    //   newW = W*cos(A) + H*sin(A),  newH = H*cos(A) + W*sin(A)
+    // To fit the original W×H inside without black, we need zoom ≥ max(newW/W, newH/H)
     const cosA = Math.cos(Math.abs(rotRad));
     const sinA = Math.sin(Math.abs(rotRad));
-    const minZoomW = 1 / (cosA - sinA * (height / width));
-    const minZoomH = 1 / (cosA - sinA * (width / height));
-    const minZoom = Math.max(minZoomW, minZoomH, 1.0) * 1.02; // 2% safety margin
+    const minZoom = Math.max(cosA + sinA * (height / width), cosA + sinA * (width / height), 1.0) * 1.05; // 5% safety margin
 
     // Clamp zoom range so we never go below the black-edge threshold
     const effectiveStartZoom = Math.max(startZoom, minZoom);
