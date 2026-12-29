@@ -137,10 +137,10 @@ export default function Dashboard() {
   const [keyframeZoom, setKeyframeZoom] = useState(false);
   const [pictureFlash, setPictureFlash] = useState(false);
   const [pictureFiles, setPictureFiles] = useState<File[]>([]);
-  const [ogMode, setOgMode] = useState(false);
 
   // Captions state
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const [captionWords, setCaptionWords] = useState<{ word: string; start: number; end: number }[]>([]);
   const [captionText, setCaptionText] = useState("");
   const [captionStyle, setCaptionStyle] = useState<"classic" | "word" | "karaoke">("classic");
@@ -361,21 +361,6 @@ export default function Dashboard() {
     // Randomise visible edits per copy so each feels like a different manual edit.
     // Picture flash: always ON (anchor edit). All invisible anti-detection: always ON.
     // Visible edits (zoom, mirror, first-frame hammer, slow-mo, filter): randomly ON/OFF per copy.
-    const isSingleCopy = copies <= 1;
-    const coinFlip = () => Math.random() > 0.5;
-
-    // For single copy, use user's settings as-is. For multiple copies, randomise visible edits.
-    const copyMirror = isSingleCopy ? editSettings.mirror : coinFlip();
-    const copyZoomMin = isSingleCopy ? editSettings.zoomMin : (coinFlip() ? editSettings.zoomMin : 0);
-    const copyZoomMax = isSingleCopy ? editSettings.zoomMax : (copyZoomMin > 0 ? editSettings.zoomMax : 0);
-    // First-frame hammer is anti-detection — always ON, never randomised
-    const copySlowMo = isSingleCopy ? false : coinFlip();
-    const copySubtleFilter = isSingleCopy ? false : coinFlip();
-    // Tiny random trim: 0.05-0.15s off start and end per copy so each has different length
-    const copyTrimStart = isSingleCopy ? editSettings.trimMin : parseFloat((Math.random() * 0.1 + 0.05).toFixed(3));
-    const copyTrimEnd = isSingleCopy ? 0 : parseFloat((Math.random() * 0.1 + 0.05).toFixed(3));
-    const copyKeyframeZoom = isSingleCopy ? keyframeZoom : (keyframeZoom && coinFlip());
-
     // Pick which flash images this copy uses (by index into the uploaded pool)
     const picIndices: number[] = [];
     if (pictureFlash && pictureFiles.length > 0) {
@@ -396,8 +381,7 @@ export default function Dashboard() {
 
     formData.append(
       "config",
-      JSON.stringify(ogMode ? {
-        // OG Spoofer mode: invisible anti-detection only, no visible edits
+      JSON.stringify({
         ...editSettings,
         mirror: false,
         zoomMin: 0,
@@ -411,35 +395,6 @@ export default function Dashboard() {
         pictureFlash: !!pictureFlash && pictureFiles.length > 0,
         ...(picIndices.length > 0 ? { picIndices } : {}),
         reframeZoom: false,
-      } : {
-        ...editSettings,
-        // Override visible edits with per-copy randomised values
-        mirror: copyMirror,
-        zoomMin: copyZoomMin,
-        zoomMax: copyZoomMax,
-        firstFrameHammer: true,
-        slowMoSection: copySlowMo,
-        subtleFilter: copySubtleFilter,
-        trimMin: copyTrimStart,
-        trimMax: copyTrimStart,
-        trimEnd: copyTrimEnd,
-        metadata: metadata.length === 1 ? metadata[0] : metadata,
-        ...(captionsEnabled && captionWords.length > 0 ? {
-          captions: {
-            enabled: true,
-            words: captionWords,
-            text: captionText,
-            style: captionStyle,
-            position: captionPosition,
-            fontSize: captionFontSize,
-            allCaps: captionAllCaps,
-          },
-        } : {}),
-        keyframeZoom: copyKeyframeZoom,
-        evolvedFlash: false,
-        pictureFlash: !!pictureFlash && pictureFiles.length > 0,
-        // Tell the server which flash images to use from the upload pool
-        ...(picIndices.length > 0 ? { picIndices } : {}),
       })
     );
     for (let attempt = 0; attempt <= retries; attempt++) {
@@ -762,8 +717,6 @@ export default function Dashboard() {
           setPictureFlash={setPictureFlash}
           pictureFiles={pictureFiles}
           setPictureFiles={setPictureFiles}
-          ogMode={ogMode}
-          setOgMode={setOgMode}
         />
       )}
 
