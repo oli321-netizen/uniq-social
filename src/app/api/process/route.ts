@@ -1129,6 +1129,21 @@ export async function POST(req: NextRequest) {
     // --- Build video filter chain ---
     const megaVfParts: string[] = [];
 
+    // Subtle random crop — scale up 3-5% then crop back to original with random offset
+    // Changes spatial composition per copy so each has different pixel content
+    {
+      const cropPct = parseFloat(rand(1.03, 1.05).toFixed(3));
+      const scaledW = Math.ceil(origW * cropPct);
+      const scaledH = Math.ceil(origH * cropPct);
+      const evenScaledW = scaledW + (scaledW % 2);
+      const evenScaledH = scaledH + (scaledH % 2);
+      const maxOffX = evenScaledW - origW;
+      const maxOffY = evenScaledH - origH;
+      const offX = Math.floor(rand(0, maxOffX + 1));
+      const offY = Math.floor(rand(0, maxOffY + 1));
+      megaVfParts.push(`scale=${evenScaledW}:${evenScaledH}:flags=lanczos,crop=${origW}:${origH}:${offX}:${offY}`);
+    }
+
     // Hidden overlay — invisible 2x2 pixel marker
     if (config.hiddenEmoji) {
       const ox = Math.floor(rand(10, origW - 20));
