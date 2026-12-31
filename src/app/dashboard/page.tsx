@@ -390,7 +390,7 @@ export default function Dashboard() {
         slowMoSection: false,
         subtleFilter: false,
         metadata: metadata.length === 1 ? metadata[0] : metadata,
-        keyframeZoom: false,
+        keyframeZoom,
         evolvedFlash: false,
         pictureFlash: !!pictureFlash && pictureFiles.length > 0,
         ...(picIndices.length > 0 ? { picIndices } : {}),

@@ -13,7 +13,7 @@ import { authOptions } from "@/lib/auth";
 import { deductCredits, refundCredits, type CreditSource } from "@/lib/users";
 import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/prisma";
-import { planPunchZooms, punchZoomFilter } from "@/lib/keyframe-zoom";
+import { planKeyframeZooms, keyframeZoomFilter } from "@/lib/keyframe-zoom";
 import { buildSplitZoomFilter, randomSplitZoomParams } from "@/lib/split-zoom";
 import { ensureYuv420, evenDim, h264EncodeArgs } from "@/lib/h264-encode";
 import { mediaEndSeconds, packetEndFromCsv, planKeptSegments, protectedVoiceChain, sourceWindowFilters, videoHoldSeconds } from "@/lib/timeline";
@@ -378,36 +378,7 @@ async function insertPictureFrames(
   return insertedFrames;
 }
 
-async function applyPunchZooms(videoPath: string, outputPath: string, crf: number) {
-  const { stdout } = await execAsync(
-    `ffprobe -v quiet -print_format json -show_format -show_streams "${videoPath}"`,
-    EXEC_OPTIONS
-  );
-  const data = JSON.parse(stdout) as {
-    format?: { duration?: string };
-    streams?: { codec_type?: string; width?: number; height?: number }[];
-  };
-  const video = (data.streams || []).find((stream) => stream.codec_type === "video");
-  const audio = (data.streams || []).some((stream) => stream.codec_type === "audio");
-  const width = video?.width || 0;
-  const height = video?.height || 0;
-  const duration = Number(data.format?.duration || 0);
-  if (width < 2 || height < 2 || !(duration > 0)) throw new Error("Could not read the rendered video.");
-  const zooms = planPunchZooms(duration);
-  if (zooms.length === 0) return false;
-  const graphPath = `${outputPath}.txt`;
-  await writeFile(graphPath, `[0:v]${punchZoomFilter(width, height, zooms)}[v]`);
-  const audioMap = audio ? `-map 0:a:0 -c:a copy` : "-an";
-  await execAsync(
-    `ffmpeg -y -i "${videoPath}" -filter_complex_script "${graphPath}" -map "[v]" ${audioMap} ` +
-      `${h264EncodeArgs({ crf, tune: "zerolatency" })} -movflags +faststart "${outputPath}"`,
-    EXEC_OPTIONS
-  );
-  console.info(
-    `[process] punch zoom ${zooms.map((zoom) => `${zoom.start.toFixed(2)}s x${zoom.peak.toFixed(3)}`).join(", ")}`
-  );
-  return true;
-}
+// applyPunchZooms removed — keyframe zoom now integrated into mega pass
 
 async function applySplitZoom(videoPath: string, outputPath: string, crf: number) {
   const { stdout } = await execAsync(
@@ -1260,6 +1231,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Smooth keyframe zoom — CapCut-style slow drift in/out
+    if (config.keyframeZoom) {
+      const kfSegs = planKeyframeZooms(effectiveDuration);
+      if (kfSegs.length > 0) {
+        const kfFilter = keyframeZoomFilter(origW, origH, kfSegs);
+        if (kfFilter) megaVfParts.push(kfFilter);
+      }
+    }
+
     // Safety: scale to exact original dimensions — guarantees no black edges from
     // border pad, spatial shift, or resolution shift rounding issues.
     // Using lanczos for quality, then hard crop to exact size, then setsar to clean SAR.
@@ -1339,12 +1319,7 @@ export async function POST(req: NextRequest) {
       console.info(`[process] picture flash frames ${frames.join(", ")}`);
     }
 
-    // Keyframe zoom stays separate (uses filter_complex with zoompan)
-    if (config.keyframeZoom) {
-      const zoomed = path.join(tmpDir, "output_zoom.mp4");
-      const applied = await applyPunchZooms(finalOutputPath, zoomed, crfValue);
-      if (applied) finalOutputPath = zoomed;
-    }
+    // Keyframe zoom is now part of the mega pass — no separate re-encode needed
 
     // Split animated zoom reframe — 3 sections with alternating zoom directions
     // This is the primary SSCD copy detection bypass: drops similarity from 0.99 to ~0.80

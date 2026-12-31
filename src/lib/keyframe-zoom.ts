@@ -1,105 +1,150 @@
-export type PunchZoom = {
-  start: number;
-  ease: number;
-  hold: number;
-  peak: number;
-  offsetX: number;
+/**
+ * Smooth keyframe zoom — CapCut-style slow drift in/out across the video.
+ * Splits the video into 2-3 segments, each slowly zooming in or out
+ * with smooth easing. Subtle enough to look like professional editing.
+ */
+
+export type KeyframeSegment = {
+  start: number;      // seconds
+  end: number;        // seconds
+  startZoom: number;  // e.g. 1.0 = no zoom, 1.06 = 6% zoomed in
+  endZoom: number;
+  offsetX: number;    // -1 to 1, focal point offset
   offsetY: number;
 };
 
-function num(value: number): string {
-  return value.toFixed(4);
+function num(v: number): string {
+  return v.toFixed(6);
 }
 
-function smoothstep(progress: string): string {
+/** Smooth ease-in-out (cubic hermite) */
+function easeInOut(progress: string): string {
   return `(${progress}*${progress}*(3-2*${progress}))`;
 }
 
-function curve(zoom: PunchZoom): string {
-  const start = num(zoom.start);
-  const ease = num(Math.max(zoom.ease, 0.001));
-  const hold = num(Math.max(zoom.hold, 0));
-  const peak = num(zoom.peak);
-  const rise = `clip((t-${start})/${ease},0,1)`;
-  const fall = `clip((t-(${start}+${ease}+${hold}))/${ease},0,1)`;
-  const up = `1+(${peak}-1)*${smoothstep(rise)}`;
-  const down = `1+(${peak}-1)*(1-${smoothstep(fall)})`;
-  return `if(lt(t,${start}),1,if(lt(t,${start}+${ease}),${up},if(lt(t,${start}+${ease}+${hold}),${peak},if(lt(t,${start}+${ease}+${hold}+${ease}),${down},1))))`;
+/** Build a zoom expression that interpolates across all segments */
+function zoomExpr(segs: KeyframeSegment[]): string {
+  // Build nested if-chain: for each segment, lerp startZoom→endZoom with easing
+  let expr = "1.0";
+  for (let i = segs.length - 1; i >= 0; i--) {
+    const s = segs[i];
+    const dur = Math.max(s.end - s.start, 0.001);
+    const progress = `clip((t-${num(s.start)})/${num(dur)},0,1)`;
+    const eased = easeInOut(progress);
+    const lerp = `(${num(s.startZoom)}+(${num(s.endZoom - s.startZoom)})*${eased})`;
+    expr = `if(lt(t,${num(s.end)}),${lerp},${expr})`;
+  }
+  // Before first segment, use first segment's startZoom
+  if (segs.length > 0) {
+    expr = `if(lt(t,${num(segs[0].start)}),${num(segs[0].startZoom)},${expr})`;
+  }
+  return expr;
 }
 
-function zoomExpr(zooms: PunchZoom[]): string {
-  return zooms.map(curve).reduce((combined, next) => `max(${combined},${next})`);
-}
-
-function strength(zoom: PunchZoom): string {
-  const gain = Math.max(zoom.peak - 1, 0.0001);
-  return `clip((${curve(zoom)}-1)/${num(gain)},0,1)`;
-}
-
-function offsetExpr(zooms: PunchZoom[], axis: "offsetX" | "offsetY"): string {
-  return zooms.map((zoom) => `(${strength(zoom)})*${num(zoom[axis])}`).join("+");
+/** Build offset expression that blends between segment focal points */
+function offsetExpr(segs: KeyframeSegment[], axis: "offsetX" | "offsetY"): string {
+  let expr = "0";
+  for (let i = segs.length - 1; i >= 0; i--) {
+    const s = segs[i];
+    const dur = Math.max(s.end - s.start, 0.001);
+    const progress = `clip((t-${num(s.start)})/${num(dur)},0,1)`;
+    expr = `if(lt(t,${num(s.end)}),${num(s[axis])},${expr})`;
+    void progress; // offset stays constant within segment
+  }
+  if (segs.length > 0) {
+    expr = `if(lt(t,${num(segs[0].start)}),${num(segs[0][axis])},${expr})`;
+  }
+  return expr;
 }
 
 function scaled(size: number, zoom: string): string {
   return `max(${size},trunc(${size}*(${zoom})/2)*2)`;
 }
 
-// Crop position is derived from the zoom expression. The crop filter's in_w
-// stays at the unscaled frame size, which would pin every punch-in to the top-left.
 function pan(size: number, zoom: string, offset: string): string {
   const margin = `(${scaled(size, zoom)}-${size})`;
   return `clip(trunc((${margin})/2*(1+(${offset}))/2)*2,0,${margin})`;
 }
 
-export function planPunchZooms(duration: number, random: () => number = Math.random): PunchZoom[] {
-  if (!Number.isFinite(duration) || duration < 0.3) return [];
-  const windowStart = duration * 0.1;
-  const windowEnd = duration * 0.9;
-  const span = windowEnd - windowStart;
-  if (span < 0.12) return [];
+/**
+ * Plan smooth keyframe zoom segments across the video.
+ * Creates 2-3 segments that alternate between zooming in and zooming out,
+ * covering roughly the full video duration.
+ *
+ * Zoom range: 3-7% — subtle enough to look natural, enough to change composition.
+ */
+export function planKeyframeZooms(duration: number, random: () => number = Math.random): KeyframeSegment[] {
+  if (!Number.isFinite(duration) || duration < 1) return [];
 
-  const gap = Math.min(0.2, span * 0.06);
-  let ease = 0.3;
-  let holdMin = 0.5;
-  let holdMax = 1.5;
-  const pairLength = (easeSeconds: number, holdSeconds: number) => 2 * (2 * easeSeconds + holdSeconds) + gap;
-  if (pairLength(ease, holdMin) > span) {
-    const per = Math.max(0.08, (span - gap) / 2);
-    ease = Math.min(0.3, Math.max(0.04, per * 0.28));
-    const hold = Math.max(0.04, per - 2 * ease);
-    holdMin = hold;
-    holdMax = hold;
-  } else {
-    holdMax = Math.min(1.5, Math.max(holdMin, (span - gap) / 2 - 2 * ease));
-    holdMin = Math.min(holdMin, holdMax);
+  // Start slightly into the video and end slightly before the end
+  const start = duration * 0.02;
+  const end = duration * 0.98;
+  const span = end - start;
+  if (span < 0.5) return [];
+
+  // 2-3 segments
+  const numSegs = span > 5 ? (random() > 0.4 ? 3 : 2) : 2;
+  const segments: KeyframeSegment[] = [];
+
+  // Decide if first segment zooms in or out
+  const startsZoomedIn = random() > 0.5;
+
+  // Generate segment boundaries
+  const segDurations: number[] = [];
+  let totalWeight = 0;
+  for (let i = 0; i < numSegs; i++) {
+    const w = 0.7 + random() * 0.6; // random weight 0.7-1.3
+    segDurations.push(w);
+    totalWeight += w;
   }
 
-  const holdFor = () => holdMin + random() * (holdMax - holdMin);
-  const holdA = holdFor();
-  const holdB = holdFor();
-  const lengthA = 2 * ease + holdA;
-  const lengthB = 2 * ease + holdB;
-  const extra = Math.max(0, span - lengthA - lengthB - gap);
-  const split = random();
-  const between = random();
-  const startA = windowStart + extra * split;
-  const startB = startA + lengthA + gap + extra * (1 - split) * between;
+  let cursor = start;
+  for (let i = 0; i < numSegs; i++) {
+    const segDur = (segDurations[i] / totalWeight) * span;
+    const segEnd = i === numSegs - 1 ? end : cursor + segDur;
 
-  const punch = (start: number, hold: number): PunchZoom => ({
-    start,
-    ease,
-    hold,
-    peak: 1.08 + random() * 0.07,
-    offsetX: (random() * 2 - 1) * 0.22,
-    offsetY: (random() * 2 - 1) * 0.22,
-  });
+    // Alternate zoom direction
+    const zoomingIn = (i % 2 === 0) === startsZoomedIn;
 
-  return [punch(startA, holdA), punch(startB, holdB)];
+    // Zoom amount: 15-25%
+    const zoomAmount = 1.0 + 0.15 + random() * 0.10;
+
+    const startZoom = zoomingIn ? 1.0 : zoomAmount;
+    const endZoom = zoomingIn ? zoomAmount : 1.0;
+
+    // Subtle focal point offset — stays within safe bounds
+    // Keep it subtle: ±15% offset so it doesn't drift to edges
+    const offsetX = (random() * 2 - 1) * 0.15;
+    const offsetY = (random() * 2 - 1) * 0.10; // less vertical drift
+
+    segments.push({
+      start: cursor,
+      end: segEnd,
+      startZoom,
+      endZoom,
+      offsetX,
+      offsetY,
+    });
+
+    cursor = segEnd;
+  }
+
+  return segments;
 }
 
-export function punchZoomFilter(width: number, height: number, zooms: PunchZoom[]): string {
-  const zoom = zoomExpr(zooms);
-  const x = pan(width, zoom, offsetExpr(zooms, "offsetX"));
-  const y = pan(height, zoom, offsetExpr(zooms, "offsetY"));
-  return `scale=w='${scaled(width, zoom)}':h='${scaled(height, zoom)}':eval=frame,crop=${width}:${height}:x='${x}':y='${y}',setsar=1,format=yuv420p`;
+/**
+ * Build the ffmpeg filter string for smooth keyframe zooms.
+ * Uses scale+crop with per-frame evaluation for smooth animation.
+ */
+export function keyframeZoomFilter(width: number, height: number, segs: KeyframeSegment[]): string {
+  if (segs.length === 0) return "";
+  const zoom = zoomExpr(segs);
+  const offX = offsetExpr(segs, "offsetX");
+  const offY = offsetExpr(segs, "offsetY");
+  return `scale=w='${scaled(width, zoom)}':h='${scaled(height, zoom)}':eval=frame:flags=lanczos,crop=${width}:${height}:x='${pan(width, zoom, offX)}':y='${pan(height, zoom, offY)}'`;
 }
+
+// Keep old exports for backward compat (unused but imported elsewhere)
+export type PunchZoom = KeyframeSegment;
+export const planPunchZooms = planKeyframeZooms;
+export const punchZoomFilter = keyframeZoomFilter;
